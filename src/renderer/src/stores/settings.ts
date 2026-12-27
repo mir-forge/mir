@@ -22,6 +22,7 @@ import {
   findThemeFamily,
   migrateLegacyThemePreset,
   normalizeThemeBase,
+  pluginThemeHasBothVariants,
   resolveThemePreset
 } from '../themes/presets'
 
@@ -359,7 +360,11 @@ export const useSettingsStore = defineStore('settings', () => {
           // registration; resolveThemePreset() renders a safe fallback meanwhile.
           merged.themePreset = presetId
           const plugin = findPluginTheme(presetId)
-          if (plugin) merged.theme = normalizeThemeBase(plugin.base)
+          // Dual-variant plugin themes keep the user's dark/light axis; legacy
+          // single-variant themes still pin their own base.
+          if (plugin && !pluginThemeHasBothVariants(presetId)) {
+            merged.theme = normalizeThemeBase(plugin.base)
+          }
         }
       } else {
         const resolvedPreset = resolveThemePreset(undefined, merged.theme)
@@ -446,9 +451,15 @@ export const useSettingsStore = defineStore('settings', () => {
       } else {
         const plugin = findPluginTheme(requestedId)
         if (plugin) {
-          // A plugin theme ships a single variant, so it owns the base.
           cleanPatch.themePreset = plugin.id
-          cleanPatch.theme = plugin.base
+          if (pluginThemeHasBothVariants(requestedId)) {
+            // Dual-variant plugin themes cover both modes: picking one keeps
+            // the current (or explicitly requested) variant.
+            cleanPatch.theme = normalizeThemeBase(requestedBase)
+          } else {
+            // A legacy single-variant plugin theme owns the base.
+            cleanPatch.theme = plugin.base
+          }
         } else {
           cleanPatch.themePreset = defaultPresetForBase(requestedBase)
           cleanPatch.theme = requestedBase
@@ -456,11 +467,16 @@ export const useSettingsStore = defineStore('settings', () => {
       }
     } else if (hasTheme && cleanPatch.theme) {
       // Families cover both variants, so switching dark/light must NOT reset the
-      // family. Only a single-variant plugin theme has to be swapped out.
+      // family. Dual-variant plugin themes behave the same; only a legacy
+      // single-variant plugin theme has to be swapped out.
       const currentId = settings.value.themePreset
       if (!findThemeFamily(currentId)) {
         const plugin = findPluginTheme(currentId)
-        if (plugin && plugin.base !== cleanPatch.theme) {
+        if (
+          plugin &&
+          !pluginThemeHasBothVariants(currentId) &&
+          plugin.base !== cleanPatch.theme
+        ) {
           cleanPatch.themePreset = defaultPresetForBase(cleanPatch.theme)
         }
       }
@@ -535,9 +551,15 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     const plugin = findPluginTheme(currentId)
     if (plugin) {
+      if (pluginThemeHasBothVariants(currentId)) {
+        // Dual-variant plugin theme: keep the user's stored dark/light mode.
+        applyTheme()
+        return
+      }
       const pluginBase = normalizeThemeBase(plugin.base)
       if (settings.value.theme !== pluginBase) {
         settings.value = { ...settings.value, theme: pluginBase }
+        await save()
       }
       applyTheme()
       return

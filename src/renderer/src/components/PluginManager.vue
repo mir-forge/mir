@@ -145,25 +145,25 @@
               v-if="p.themes && p.themes.length > 0"
               class="pm-theme-thumb"
               :style="{
-                background: p.themes[0].preview.bgSunken,
-                borderColor: p.themes[0].preview.border
+                background: themeThumbPreview(p.themes[0]).bgSunken,
+                borderColor: themeThumbPreview(p.themes[0]).border
               }"
             >
               <div
                 class="pm-theme-thumb-sidebar"
                 :style="{
-                  background: p.themes[0].preview.bgSecondary,
-                  borderRightColor: p.themes[0].preview.border
+                  background: themeThumbPreview(p.themes[0]).bgSecondary,
+                  borderRightColor: themeThumbPreview(p.themes[0]).border
                 }"
               >
-                <span class="pm-tp-dot" :style="{ background: p.themes[0].preview.accent }" />
-                <span class="pm-tp-bar short" :style="{ background: p.themes[0].preview.text }" />
-                <span class="pm-tp-bar" :style="{ background: p.themes[0].preview.text }" />
+                <span class="pm-tp-dot" :style="{ background: themeThumbPreview(p.themes[0]).accent }" />
+                <span class="pm-tp-bar short" :style="{ background: themeThumbPreview(p.themes[0]).text }" />
+                <span class="pm-tp-bar" :style="{ background: themeThumbPreview(p.themes[0]).text }" />
               </div>
-              <div class="pm-theme-thumb-editor" :style="{ background: p.themes[0].preview.bgPrimary }">
-                <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[0], width: '62%' }" />
-                <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[1], width: '80%' }" />
-                <span class="pm-tp-code" :style="{ background: p.themes[0].preview.syntax[2], width: '48%' }" />
+              <div class="pm-theme-thumb-editor" :style="{ background: themeThumbPreview(p.themes[0]).bgPrimary }">
+                <span class="pm-tp-code" :style="{ background: themeThumbPreview(p.themes[0]).syntax[0], width: '62%' }" />
+                <span class="pm-tp-code" :style="{ background: themeThumbPreview(p.themes[0]).syntax[1], width: '80%' }" />
+                <span class="pm-tp-code" :style="{ background: themeThumbPreview(p.themes[0]).syntax[2], width: '48%' }" />
               </div>
             </div>
             <div class="pm-card-info">
@@ -494,28 +494,28 @@
           class="pm-card"
         >
           <div
-            v-if="entry.themePreview"
+            v-if="marketEntryThumbPreview(entry)"
             class="pm-theme-thumb"
             :style="{
-              background: entry.themePreview.bgSunken,
-              borderColor: entry.themePreview.border
+              background: marketEntryThumbPreview(entry)?.bgSunken,
+              borderColor: marketEntryThumbPreview(entry)?.border
             }"
           >
             <div
               class="pm-theme-thumb-sidebar"
               :style="{
-                background: entry.themePreview.bgSecondary,
-                borderRightColor: entry.themePreview.border
+                background: marketEntryThumbPreview(entry)?.bgSecondary,
+                borderRightColor: marketEntryThumbPreview(entry)?.border
               }"
             >
-              <span class="pm-tp-dot" :style="{ background: entry.themePreview.accent }" />
-              <span class="pm-tp-bar short" :style="{ background: entry.themePreview.text }" />
-              <span class="pm-tp-bar" :style="{ background: entry.themePreview.text }" />
+              <span class="pm-tp-dot" :style="{ background: marketEntryThumbPreview(entry)?.accent }" />
+              <span class="pm-tp-bar short" :style="{ background: marketEntryThumbPreview(entry)?.text }" />
+              <span class="pm-tp-bar" :style="{ background: marketEntryThumbPreview(entry)?.text }" />
             </div>
-            <div class="pm-theme-thumb-editor" :style="{ background: entry.themePreview.bgPrimary }">
-              <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[0], width: '62%' }" />
-              <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[1], width: '80%' }" />
-              <span class="pm-tp-code" :style="{ background: entry.themePreview.syntax[2], width: '48%' }" />
+            <div class="pm-theme-thumb-editor" :style="{ background: marketEntryThumbPreview(entry)?.bgPrimary }">
+              <span class="pm-tp-code" :style="{ background: marketEntryThumbPreview(entry)?.syntax[0], width: '62%' }" />
+              <span class="pm-tp-code" :style="{ background: marketEntryThumbPreview(entry)?.syntax[1], width: '80%' }" />
+              <span class="pm-tp-code" :style="{ background: marketEntryThumbPreview(entry)?.syntax[2], width: '48%' }" />
             </div>
           </div>
 
@@ -667,6 +667,7 @@ import type {
   PluginMarketEntry,
   PluginMarketSource,
   PluginMarketSourceResult,
+  PluginThemePreview,
   PluginVersionEntry
 } from '@shared/plugins'
 import { isPluginUpgradeAvailable } from '@shared/pluginUpgrade'
@@ -820,17 +821,42 @@ function isInstalledThemePlugin(p: PluginEntry): boolean {
   return p.manifest.kind === 'theme' || Boolean(p.themes && p.themes.length > 0)
 }
 
-function resolveThemeForMarketEntry(entry: PluginMarketEntry): { id: string; base: 'dark' | 'light' } | null {
+function themeHasBothVariants(theme: LoadedPluginTheme | undefined): boolean {
+  return Boolean(theme?.variants?.dark && theme?.variants?.light)
+}
+
+/** Preview palette matching the active dark/light mode; falls back to compat preview. */
+function themeThumbPreview(theme: LoadedPluginTheme): PluginThemePreview {
+  const base = settingsStore.settings.theme === 'light' ? 'light' : 'dark'
+  return theme.variants?.[base]?.preview ?? theme.preview
+}
+
+function marketEntryThumbPreview(entry: PluginMarketEntry): PluginThemePreview | undefined {
+  const installed = plugins.value.find((p) => p.manifest.id === entry.id)
+  const theme = installed?.themes?.[0]
+  if (theme) return themeThumbPreview(theme)
+  return entry.themePreview
+}
+
+function resolveThemeForMarketEntry(
+  entry: PluginMarketEntry
+): { id: string; base: 'dark' | 'light'; dual: boolean } | null {
   const registered = getPluginThemesByPluginId(entry.id)
   if (registered.length > 0) {
-    return { id: registered[0].id, base: registered[0].base }
+    const bases = new Set(registered.map((p) => p.base))
+    return {
+      id: registered[0].id,
+      base: registered[0].base,
+      dual: bases.has('dark') && bases.has('light')
+    }
   }
   const installed = plugins.value.find((p) => p.manifest.id === entry.id)
   if (installed?.themes && installed.themes.length > 0) {
-    return { id: installed.themes[0].id, base: installed.themes[0].base }
+    const theme = installed.themes[0]
+    return { id: theme.id, base: theme.base, dual: themeHasBothVariants(theme) }
   }
   if (entry.themeId) {
-    return { id: entry.themeId, base: entry.themePreview?.base ?? 'dark' }
+    return { id: entry.themeId, base: entry.themePreview?.base ?? 'dark', dual: false }
   }
   return null
 }
@@ -855,14 +881,21 @@ async function applyMarketTheme(entry: PluginMarketEntry) {
   }
   const resolved = resolveThemeForMarketEntry(entry)
   if (!resolved) return
-  await settingsStore.update({ themePreset: resolved.id, theme: resolved.base })
+  await settingsStore.update(
+    resolved.dual
+      ? { themePreset: resolved.id }
+      : { themePreset: resolved.id, theme: resolved.base }
+  )
   showFeedback(true, t('plugins.themeApplied', { name: entry.name }))
 }
 
 async function applyInstalledPluginTheme(p: PluginEntry) {
   if (!p.themes || p.themes.length === 0) return
   const target = p.themes[0]
-  await settingsStore.update({ themePreset: target.id, theme: target.base })
+  const dual = themeHasBothVariants(target)
+  await settingsStore.update(
+    dual ? { themePreset: target.id } : { themePreset: target.id, theme: target.base }
+  )
   showFeedback(true, t('plugins.themeApplied', { name: p.manifest.name }))
 }
 

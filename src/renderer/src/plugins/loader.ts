@@ -373,7 +373,12 @@ export async function reloadRendererPlugin(pluginId: string): Promise<void> {
       const stillExists = target.themes.some((th) => th.id === activePresetBefore)
       if (stillExists) {
         const matched = target.themes.find((th) => th.id === activePresetBefore)!
-        await settingsStore.update({ themePreset: matched.id, theme: matched.base })
+        const dual = Boolean(matched.variants?.dark && matched.variants?.light)
+        await settingsStore.update(
+          dual
+            ? { themePreset: matched.id }
+            : { themePreset: matched.id, theme: matched.base }
+        )
         settingsStore.applyTheme()
       }
     }
