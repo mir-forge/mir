@@ -20,6 +20,7 @@ export type ThemeFamilyId =
   | 'verdigris'
   | 'porcelain'
   | 'editorial-ivory'
+  | 'dock'
 
 /** Preset ids that older builds persisted in mir-state.json. */
 export type LegacyThemePresetId =
@@ -664,6 +665,46 @@ export const THEME_FAMILIES: ThemeFamily[] = [
         warning: '#a16207',
         danger: '#b91c1c',
         violet: '#7e22ce',
+      }),
+    }
+  },
+  {
+    id: 'dock',
+    nameKey: 'settings.themes.dock.name',
+    altKey: 'settings.themes.dock.alt',
+    descKey: 'settings.themes.dock.desc',
+    variants: {
+      dark: variant('dark', {
+        bgPrimary: '#2a2e31',
+        bgSecondary: '#3a3e40',
+        bgSunken: '#2b2b2b',
+        bgHover: '#464b4d',
+        border: 'rgba(233, 236, 238, 0.22)',
+        textPrimary: '#ecf0f0',
+        textSecondary: '#b6babb',
+        textFaint: '#9aa0a2',
+        accent: '#4c88c6',
+        accentText: '#a0caf0',
+        success: '#89b18b',
+        warning: '#cfbd81',
+        danger: '#d08a8a',
+        violet: '#b48fd8',
+      }),
+      light: variant('light', {
+        bgPrimary: '#e6eaee',
+        bgSecondary: '#eef0f2',
+        bgSunken: '#ffffff',
+        bgHover: '#e4e8ec',
+        border: 'rgba(24, 30, 36, 0.34)',
+        textPrimary: '#12171b',
+        textSecondary: '#4a5056',
+        textFaint: '#6a7077',
+        accent: '#2c76b8',
+        accentText: '#1f5c95',
+        success: '#1f7a3d',
+        warning: '#8a6a1f',
+        danger: '#a8302b',
+        violet: '#7a3fb0',
       }),
     }
   },

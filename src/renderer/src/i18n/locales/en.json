@@ -258,6 +258,11 @@
         "name": "Editorial Ivory",
         "alt": "编辑部象牙",
         "desc": "Warm ivory paper canvas with stone sidebar, crisp white cards, deep ink text and deep teal accent, paired with a warm-ink dark mode"
+      },
+      "dock": {
+        "name": "Dock",
+        "alt": "船坞",
+        "desc": "Cool blue-grey chrome over a neutral dark well, layered by 1px borders, near-white body text at full contrast"
       }
     },
     "uiFontSize": "UI Font Size",
