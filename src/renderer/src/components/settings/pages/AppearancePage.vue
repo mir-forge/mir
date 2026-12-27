@@ -119,31 +119,34 @@
             </span>
           </div>
 
-          <!-- Plugin / market themes: single variant each, shown after the builtins -->
+          <!-- Plugin / market themes: grouped by theme id; dual-variant cards preview both -->
           <div
-            v-for="preset in pluginThemePresets"
-            :key="preset.id"
+            v-for="group in pluginThemeGroups"
+            :key="group.id"
             role="radio"
-            :aria-checked="activeThemePresetId === preset.id"
+            :aria-checked="activeThemePresetId === group.id"
             tabindex="0"
             class="ap-theme-card"
             :class="{
-              active: activeThemePresetId === preset.id,
-              previewing: hoveredPresetId === preset.id && activeThemePresetId !== preset.id
+              active: activeThemePresetId === group.id,
+              previewing: hoveredPresetId === group.id && activeThemePresetId !== group.id
             }"
-            @mouseenter="schedulePreview(preset.id, preset.base)"
-            @mouseleave="onCardMouseLeave(preset.id)"
-            @click="selectThemePreset(preset)"
-            @keydown.enter.self.prevent="selectThemePreset(preset)"
-            @keydown.space.self.prevent="selectThemePreset(preset)"
+            @mouseenter="schedulePreview(group.id, activeVariant)"
+            @mouseleave="onCardMouseLeave(group.id)"
+            @click="selectThemePreset(group)"
+            @keydown.enter.self.prevent="selectThemePreset(group)"
+            @keydown.space.self.prevent="selectThemePreset(group)"
           >
-            <div class="ap-theme-preview" :style="{ borderColor: preset.preview.border }">
-              <div class="ap-variant-row" :class="{ on: activeVariant === preset.base }">
-                <span class="ap-variant-tag">
-                  {{ preset.base === 'dark' ? t('settings.dark') : t('settings.light') }}
-                </span>
+            <div class="ap-theme-preview" :style="{ borderColor: pluginGroupActivePreview(group).border }">
+              <div
+                v-for="row in pluginGroupRows(group)"
+                :key="row.base"
+                class="ap-variant-row"
+                :class="{ on: activeVariant === row.base }"
+              >
+                <span class="ap-variant-tag">{{ row.label }}</span>
                 <span
-                  v-for="(chip, i) in pluginChips(preset)"
+                  v-for="(chip, i) in row.chips"
                   :key="i"
                   class="ap-chip"
                   :style="{ background: chip.color }"
@@ -154,30 +157,30 @@
 
             <div class="ap-theme-meta">
               <div class="ap-theme-head">
-                <span class="ap-theme-name">{{ themePresetDisplayName(preset) }}</span>
+                <span class="ap-theme-name">{{ themePresetDisplayName(group.primary) }}</span>
                 <span class="ap-theme-badges">
                   <span class="ap-badge market">{{ t('settings.themeMarketBadge') }}</span>
-                  <span class="ap-badge">
-                    {{ preset.base === 'dark' ? t('settings.dark') : t('settings.light') }}
+                  <span v-if="!group.dual" class="ap-badge">
+                    {{ group.primary.base === 'dark' ? t('settings.dark') : t('settings.light') }}
                   </span>
                 </span>
               </div>
               <div class="ap-theme-desc-row">
-                <div v-if="themePresetDisplayDesc(preset)" class="ap-theme-desc">
-                  {{ themePresetDisplayDesc(preset) }}
+                <div v-if="themePresetDisplayDesc(group.primary)" class="ap-theme-desc">
+                  {{ themePresetDisplayDesc(group.primary) }}
                 </div>
                 <button
-                  v-if="activeThemePresetId !== preset.id"
+                  v-if="activeThemePresetId !== group.id"
                   type="button"
                   class="ap-preview-btn"
-                  :class="{ active: hoveredPresetId === preset.id }"
-                  :aria-pressed="hoveredPresetId === preset.id"
-                  @click.stop="toggleButtonPreview(preset.id, preset.base)"
+                  :class="{ active: hoveredPresetId === group.id }"
+                  :aria-pressed="hoveredPresetId === group.id"
+                  @click.stop="toggleButtonPreview(group.id, activeVariant)"
                   @keydown.enter.stop
                   @keydown.space.stop
                 >
                   {{
-                    hoveredPresetId === preset.id
+                    hoveredPresetId === group.id
                       ? t('settingsV2.appearance.previewingBtn')
                       : t('settingsV2.appearance.previewBtn')
                   }}
@@ -185,7 +188,7 @@
               </div>
             </div>
 
-            <span v-if="activeThemePresetId === preset.id" class="ap-theme-check" aria-hidden="true">
+            <span v-if="activeThemePresetId === group.id" class="ap-theme-check" aria-hidden="true">
               <Icon name="check" :size="11" />
             </span>
           </div>
@@ -513,7 +516,31 @@ const themeModes = computed<Array<{ value: ThemeBase; label: string }>>(() => [
 ])
 
 const themeFamilies = computed<ThemeFamily[]>(() => builtinThemeFamilies.value)
-const pluginThemePresets = computed<ThemePreset[]>(() => Array.from(pluginThemes.values()))
+
+interface PluginThemeGroup {
+  id: string
+  presets: ThemePreset[]
+  primary: ThemePreset
+  variants: Partial<Record<ThemeBase, ThemePreset>>
+  dual: boolean
+}
+
+const pluginThemeGroups = computed<PluginThemeGroup[]>(() => {
+  const groups: PluginThemeGroup[] = []
+  for (const [id, presets] of pluginThemes.entries()) {
+    if (!presets || presets.length === 0) continue
+    const variants: Partial<Record<ThemeBase, ThemePreset>> = {}
+    for (const preset of presets) variants[preset.base] = preset
+    groups.push({
+      id,
+      presets,
+      primary: presets[0],
+      variants,
+      dual: Boolean(variants.dark && variants.light)
+    })
+  }
+  return groups
+})
 
 /** Preview colours of a family in the variant currently selected. */
 function familyColors(family: ThemeFamily) {
@@ -554,8 +581,26 @@ function variantRows(family: ThemeFamily) {
   }))
 }
 
-function pluginChips(preset: ThemePreset): PreviewChip[] {
-  return chipsOf(preset.preview)
+function pluginGroupRows(group: PluginThemeGroup) {
+  if (group.dual) {
+    return (['dark', 'light'] as const).map((base) => ({
+      base,
+      label: base === 'dark' ? t('settings.dark') : t('settings.light'),
+      chips: chipsOf((group.variants[base] ?? group.primary).preview)
+    }))
+  }
+  const preset = group.primary
+  return [
+    {
+      base: preset.base,
+      label: preset.base === 'dark' ? t('settings.dark') : t('settings.light'),
+      chips: chipsOf(preset.preview)
+    }
+  ]
+}
+
+function pluginGroupActivePreview(group: PluginThemeGroup) {
+  return (group.variants[activeVariant.value] ?? group.primary).preview
 }
 
 function familyName(family: ThemeFamily): string {
@@ -659,14 +704,13 @@ function themePresetDisplayDesc(preset: ThemePreset): string {
   return preset.description || preset.descriptionZh || ''
 }
 
-function selectThemePreset(preset: ThemePreset) {
+function selectThemePreset(group: PluginThemeGroup) {
   cancelHoverTimer()
   hoveredPresetId.value = null
   previewSource.value = null
-  void settingsStore.update({
-    themePreset: preset.id,
-    theme: preset.base
-  })
+  // Do not pass `theme`: update() keeps the current variant for dual-variant
+  // plugin themes and lets legacy single-variant themes pin their own base.
+  void settingsStore.update({ themePreset: group.id })
 }
 
 function openThemeMarket() {

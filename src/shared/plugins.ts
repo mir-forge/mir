@@ -73,7 +73,9 @@ export interface PluginThemeContribution {
   nameZh?: string
   description?: string
   descriptionZh?: string
-  base: 'dark' | 'light'
+  base?: 'dark' | 'light'
+  /** 仅声明提示：该主题提供的变体（实际以 theme.json 的 variants 为准） */
+  variants?: Array<'dark' | 'light'>
   path: string
 }
 
@@ -84,6 +86,13 @@ export interface LoadedPluginThemeMonaco {
   colors: Record<string, string>
 }
 
+export interface LoadedPluginThemeVariant {
+  base: 'dark' | 'light'
+  preview: PluginThemePreview
+  cssVars: Record<string, string>
+  monaco?: LoadedPluginThemeMonaco
+}
+
 export interface LoadedPluginTheme {
   pluginId: string
   id: string
@@ -91,10 +100,13 @@ export interface LoadedPluginTheme {
   nameZh?: string
   description?: string
   descriptionZh?: string
+  /** 兼容字段：主变体（dark 优先）的 base / preview / cssVars / monaco */
   base: 'dark' | 'light'
   preview: PluginThemePreview
   cssVars: Record<string, string>
   monaco?: LoadedPluginThemeMonaco
+  /** 可选亮/暗变体；老单变体格式只有 base 对应的一项 */
+  variants?: Partial<Record<'dark' | 'light', LoadedPluginThemeVariant>>
 }
 
 export interface PluginManifest {

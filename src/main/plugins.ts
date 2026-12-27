@@ -15,6 +15,7 @@ import type { AcpMcpServerConfig } from '../shared/acp'
 import type {
   LoadedPluginTheme,
   LoadedPluginThemeMonaco,
+  LoadedPluginThemeVariant,
   MiraiIngressResult,
   PluginAssistantEmitEventInput,
   PluginAssistantNotifyOptions,
@@ -1787,9 +1788,45 @@ export function loadPluginThemeDefinitions(record: PluginRecord): LoadedPluginTh
 
       const base: 'dark' | 'light' =
         contrib.base === 'light' || raw.base === 'light' ? 'light' : 'dark'
-      const cssVars = sanitizeThemeCssVars(raw.cssVars)
-      const preview = deriveThemePreview(raw.preview, base, cssVars)
-      const monaco = parsePluginThemeMonaco(raw.monaco, base)
+
+      // 亮/暗双变体：解析 raw.variants（键只能是 dark|light，非法键忽略）；
+      // 老单变体格式（无 variants 或全非法）按 base 归一化为单变体。
+      const variants: Partial<Record<'dark' | 'light', LoadedPluginThemeVariant>> = {}
+      if (raw.variants && typeof raw.variants === 'object' && !Array.isArray(raw.variants)) {
+        const rawVariants = raw.variants as Record<string, unknown>
+        for (const key of Object.keys(rawVariants)) {
+          if (key !== 'dark' && key !== 'light') {
+            console.warn(`[plugins] Ignoring invalid theme variant key "${key}" in ${record.manifest.id}:${id}`)
+            continue
+          }
+          const variantBase = key as 'dark' | 'light'
+          const rawVariant = rawVariants[key]
+          if (!rawVariant || typeof rawVariant !== 'object' || Array.isArray(rawVariant)) continue
+          const variantObj = rawVariant as Record<string, unknown>
+          const cssVars = sanitizeThemeCssVars(variantObj.cssVars)
+          const preview = deriveThemePreview(variantObj.preview, variantBase, cssVars)
+          const monaco = parsePluginThemeMonaco(variantObj.monaco, variantBase)
+          variants[variantBase] = {
+            base: variantBase,
+            preview,
+            cssVars,
+            ...(monaco ? { monaco } : {})
+          }
+        }
+      }
+      if (!variants.dark && !variants.light) {
+        const cssVars = sanitizeThemeCssVars(raw.cssVars)
+        const preview = deriveThemePreview(raw.preview, base, cssVars)
+        const monaco = parsePluginThemeMonaco(raw.monaco, base)
+        variants[base] = {
+          base,
+          preview,
+          cssVars,
+          ...(monaco ? { monaco } : {})
+        }
+      }
+      // 兼容字段填 dark 优先的主变体（只有 light 的畸形包则取 light）。
+      const primary = (variants.dark ?? variants.light) as LoadedPluginThemeVariant
 
       const name = (typeof contrib.name === 'string' && contrib.name.trim()) ||
         (typeof raw.name === 'string' && raw.name.trim()) ||
@@ -1811,10 +1848,11 @@ export function loadPluginThemeDefinitions(record: PluginRecord): LoadedPluginTh
         ...(nameZh ? { nameZh } : {}),
         ...(description ? { description } : {}),
         ...(descriptionZh ? { descriptionZh } : {}),
-        base,
-        preview,
-        cssVars,
-        ...(monaco ? { monaco } : {})
+        base: primary.base,
+        preview: primary.preview,
+        cssVars: primary.cssVars,
+        ...(primary.monaco ? { monaco: primary.monaco } : {}),
+        variants
       })
     } catch (e) {
       console.warn(`[plugins] Failed to load theme "${rel}" for ${record.manifest.id}:`, e)

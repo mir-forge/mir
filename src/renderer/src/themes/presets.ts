@@ -738,10 +738,33 @@ export const BUILTIN_THEME_IDS = new Set<string>([
   ...Object.keys(LEGACY_THEME_PRESET_MAP)
 ])
 
-let dynamicThemeLookup: ((presetId: string) => ThemePreset | undefined) | null = null
+let dynamicThemeLookup: ((presetId: string, base?: ThemeBase) => ThemePreset | undefined) | null = null
+let dynamicThemeVariantLookup: ((presetId: string) => ThemeBase[]) | null = null
 
-export function setDynamicThemeLookup(fn: (presetId: string) => ThemePreset | undefined): void {
+export function setDynamicThemeLookup(
+  fn: (presetId: string, base?: ThemeBase) => ThemePreset | undefined
+): void {
   dynamicThemeLookup = fn
+}
+
+export function setDynamicThemeVariantLookup(fn: (presetId: string) => ThemeBase[]): void {
+  dynamicThemeVariantLookup = fn
+}
+
+/** Registered variants (dark/light) of a plugin theme id; empty when unknown. */
+export function listPluginThemeVariants(presetId?: string): ThemeBase[] {
+  if (!presetId) return []
+  try {
+    return dynamicThemeVariantLookup?.(presetId) ?? []
+  } catch {
+    return []
+  }
+}
+
+/** True when a registered plugin theme id ships both a dark and a light variant. */
+export function pluginThemeHasBothVariants(presetId?: string): boolean {
+  const bases = listPluginThemeVariants(presetId)
+  return bases.includes('dark') && bases.includes('light')
 }
 
 /** Runtime guard: anything that is not exactly 'light' is treated as dark. */
@@ -809,9 +832,9 @@ export function defaultThemePalette(base: ThemeBase): ThemePalette {
 }
 
 /** Plugin-provided preset (registered at runtime through the registry). */
-export function findPluginTheme(presetId?: string): ThemePreset | undefined {
+export function findPluginTheme(presetId?: string, base?: ThemeBase): ThemePreset | undefined {
   if (!presetId) return undefined
-  return dynamicThemeLookup?.(presetId)
+  return dynamicThemeLookup?.(presetId, base ? normalizeThemeBase(base) : undefined)
 }
 
 /**
@@ -821,7 +844,10 @@ export function findPluginTheme(presetId?: string): ThemePreset | undefined {
  * the <html> element without a matching CSS block:
  *  - builtin family id  -> variant chosen by `fallbackBase` (the theme toggle)
  *  - legacy preset id   -> migrated family, variant pinned by the legacy preset
- *  - plugin theme id    -> the plugin preset, its own base wins
+ *  - plugin theme id    -> the variant matching `fallbackBase`; legacy single-
+ *                          variant plugin themes keep their own base, while a
+ *                          dual-variant theme missing the requested variant
+ *                          falls back to the default family in that variant
  * Anything unknown falls back to the default family for the requested base.
  */
 export function resolveThemePreset(
@@ -835,7 +861,7 @@ export function resolveThemePreset(
   const family = findThemeFamily(effectiveId)
   if (family) return familyPreset(family, effectiveBase)
 
-  const plugin = findPluginTheme(effectiveId)
+  const plugin = findPluginTheme(effectiveId, effectiveBase)
   if (plugin) return plugin
 
   const fallback = findThemeFamily(DEFAULT_THEME_FAMILY) ?? THEME_FAMILIES[0]
