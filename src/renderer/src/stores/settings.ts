@@ -8,6 +8,11 @@ import {
 import { toPlainObject } from '../utils'
 import { APP_ICON_DEFAULT, normalizeAppIcon, type AppIconSetting } from '../../../shared/appIcon'
 import {
+  DEFAULT_DOWNLOAD_ACCELERATION_SETTINGS,
+  normalizeDownloadAccelerationSettings,
+  type DownloadAccelerationSettings
+} from '../../../shared/downloadEngine'
+import {
   normalizeIconStyle,
   normalizeIconTint,
   normalizeSiteIconMode,
@@ -123,6 +128,8 @@ export interface Settings {
   mirWorkspaceMaxTabs: number
   /** 全局网络代理设置 */
   networkProxy: NetworkProxyConfig
+  /** 多连接断点续传下载加速（主进程 will-download 接管时读取） */
+  downloadAcceleration: DownloadAccelerationSettings
 }
 
 /**
@@ -181,7 +188,8 @@ const defaults: Settings = {
   showNotificationToasts: false,
   startupPage: { mode: 'restore' },
   mirWorkspaceMaxTabs: 10,
-  networkProxy: { ...DEFAULT_NETWORK_PROXY_CONFIG }
+  networkProxy: { ...DEFAULT_NETWORK_PROXY_CONFIG },
+  downloadAcceleration: { ...DEFAULT_DOWNLOAD_ACCELERATION_SETTINGS }
 }
 
 function log(msg: string) {
@@ -274,7 +282,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<Settings>({
     ...defaults,
     startupPage: { ...defaults.startupPage },
-    networkProxy: { ...defaults.networkProxy }
+    networkProxy: { ...defaults.networkProxy },
+    downloadAcceleration: { ...defaults.downloadAcceleration }
   })
   const hasStoredStartupPage = ref(false)
 
@@ -317,7 +326,11 @@ export const useSettingsStore = defineStore('settings', () => {
           50,
           defaults.mirWorkspaceMaxTabs
         ),
-        networkProxy: normalizeProxyConfig((cleaned as Record<string, unknown>).networkProxy)
+        networkProxy: normalizeProxyConfig((cleaned as Record<string, unknown>).networkProxy),
+        // 下载加速：老存档无此字段 / 脏值 → 补默认（connections 1..16，chunkSizeMB 1..32）
+        downloadAcceleration: normalizeDownloadAccelerationSettings(
+          (cleaned as Record<string, unknown>).downloadAcceleration
+        )
       }
       // Markdown 视图模式：新字段缺省/脏值时由旧布尔开关 markdownPreview 回退
       // （老存档 markdownPreview=false → 'edit'，否则 'split'），脏值一律归一化。
@@ -381,7 +394,8 @@ export const useSettingsStore = defineStore('settings', () => {
       settings.value = {
         ...defaults,
         startupPage: { ...defaults.startupPage },
-        networkProxy: { ...defaults.networkProxy }
+        networkProxy: { ...defaults.networkProxy },
+        downloadAcceleration: { ...defaults.downloadAcceleration }
       }
     }
     log('load: after merge, settings.value.editorWordWrap=' + settings.value.editorWordWrap)
@@ -414,6 +428,12 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     if ('networkProxy' in cleanPatch) {
       cleanPatch.networkProxy = normalizeProxyConfig(cleanPatch.networkProxy)
+    }
+    if ('downloadAcceleration' in cleanPatch) {
+      // 钳制 connections 1..16 / chunkSizeMB 1..32，脏值归一（避免脏数据落盘）
+      cleanPatch.downloadAcceleration = normalizeDownloadAccelerationSettings(
+        cleanPatch.downloadAcceleration
+      )
     }
     if ('markdownViewMode' in cleanPatch) {
       // 只接受三态之一；其余一律归一（避免脏值写进存档）

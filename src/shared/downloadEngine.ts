@@ -59,6 +59,8 @@ export const MIN_CONNECTIONS = 1
 export const MAX_CONNECTIONS = 16
 export const DEFAULT_CONNECTIONS = 8
 export const DEFAULT_CHUNK_SIZE_MB = 8
+export const MIN_CHUNK_SIZE_MB = 1
+export const MAX_CHUNK_SIZE_MB = 32
 export const MIN_TAKEOVER_BYTES = 1024 * 1024
 
 export const DEFAULT_DOWNLOAD_ACCELERATION_SETTINGS: DownloadAccelerationSettings = {
@@ -74,15 +76,19 @@ export function clampConnections(value: unknown): number {
   return n
 }
 
+export function clampChunkSizeMB(value: unknown): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : DEFAULT_CHUNK_SIZE_MB
+  if (n < MIN_CHUNK_SIZE_MB) return MIN_CHUNK_SIZE_MB
+  if (n > MAX_CHUNK_SIZE_MB) return MAX_CHUNK_SIZE_MB
+  return n
+}
+
 export function normalizeDownloadAccelerationSettings(raw: unknown): DownloadAccelerationSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_DOWNLOAD_ACCELERATION_SETTINGS }
   const rec = raw as Record<string, unknown>
   const enabled = typeof rec.enabled === 'boolean' ? rec.enabled : DEFAULT_DOWNLOAD_ACCELERATION_SETTINGS.enabled
   const connections = clampConnections(rec.connections)
-  const chunkSizeMB =
-    typeof rec.chunkSizeMB === 'number' && Number.isFinite(rec.chunkSizeMB) && rec.chunkSizeMB > 0
-      ? rec.chunkSizeMB
-      : DEFAULT_CHUNK_SIZE_MB
+  const chunkSizeMB = clampChunkSizeMB(rec.chunkSizeMB)
   return { enabled, connections, chunkSizeMB }
 }
 

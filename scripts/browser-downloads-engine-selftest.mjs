@@ -8,8 +8,11 @@
  * 5. validateResume
  * 6. computeEta
  * 7. serializeMeta / deserializeMeta 往返与容错
- * 8. 源码守卫：分流在建 record 之前、onBeforeSendHeaders 只注册一次、引擎用 net.request、
- *    shared/downloadEngine.ts 不 import electron、before-quit 调 flushAndPauseAll
+ * 8. normalizeDownloadAccelerationSettings 钳制（connections 1..16 / chunkSizeMB 1..32）
+ * 9. formatEta 展示格式（renderer/utils/eta.ts）
+ * 10. 源码守卫：分流在建 record 之前、onBeforeSendHeaders 只注册一次、引擎用 net.request、
+ *    shared/downloadEngine.ts 不 import electron、before-quit 调 flushAndPauseAll、
+ *    设置项/浮层/i18n 接线（下载加速）
  */
 import { build } from 'esbuild'
 import assert from 'node:assert/strict'
@@ -167,7 +170,43 @@ try {
   const minimal = mod.deserializeMeta(JSON.stringify(meta))
   assert.ok(minimal && minimal.id === 'task-1' && minimal.segments.length === 8)
 
-  // 8. Source guards
+  // 8. normalizeDownloadAccelerationSettings 钳制
+  assert.deepEqual(mod.normalizeDownloadAccelerationSettings(undefined), {
+    enabled: true,
+    connections: 8,
+    chunkSizeMB: 8
+  })
+  assert.deepEqual(
+    mod.normalizeDownloadAccelerationSettings({ enabled: false, connections: 99, chunkSizeMB: 999 }),
+    { enabled: false, connections: 16, chunkSizeMB: 32 }
+  )
+  assert.deepEqual(
+    mod.normalizeDownloadAccelerationSettings({ enabled: 'yes', connections: 0, chunkSizeMB: 0 }),
+    { enabled: true, connections: 1, chunkSizeMB: 1 }
+  )
+  assert.equal(mod.normalizeDownloadAccelerationSettings({ connections: -5 }).connections, 1)
+  assert.equal(mod.normalizeDownloadAccelerationSettings({ chunkSizeMB: 0.2 }).chunkSizeMB, 1)
+
+  // 9. formatEta（renderer 纯函数）
+  const etaBundlePath = join(work, 'eta.cjs')
+  await build({
+    entryPoints: [join(root, 'src', 'renderer', 'src', 'utils', 'eta.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile: etaBundlePath
+  })
+  const etaMod = require(etaBundlePath)
+  assert.equal(etaMod.formatEta(0), '0:00')
+  assert.equal(etaMod.formatEta(80), '1:20')
+  assert.equal(etaMod.formatEta(59), '0:59')
+  assert.equal(etaMod.formatEta(3661), '1:01:01')
+  assert.equal(etaMod.formatEta(undefined), '')
+  assert.equal(etaMod.formatEta(null), '')
+  assert.equal(etaMod.formatEta(NaN), '')
+  assert.equal(etaMod.formatEta(-3), '0:00')
+
+  // 10. Source guards
   const readSrc = (rel) => readFileSync(join(root, rel), 'utf8')
   const browserDownloadsSrc = readSrc('src/main/browserDownloads.ts')
   const engineSrc = readSrc('src/main/downloads/engine.ts')
@@ -207,6 +246,73 @@ try {
     )
   }
   assert.ok(browserDownloadsSrc.includes('downloadEngine.remove(id)'), 'IPC remove 必须通知下载引擎')
+
+  // 10a. 设置项 → 主进程字段对齐 + 浮层/i18n 接线
+  const settingsStoreSrc = readSrc('src/renderer/src/stores/settings.ts')
+  assert.equal(
+    (settingsStoreSrc.match(/normalizeDownloadAccelerationSettings\(/g) || []).length,
+    2,
+    'downloadAcceleration 必须在 load 与 update 两处都归一化'
+  )
+  assert.ok(
+    settingsStoreSrc.includes('downloadAcceleration: normalizeDownloadAccelerationSettings('),
+    'load 处需归一化 downloadAcceleration（缺失字段补默认）'
+  )
+  assert.ok(
+    settingsStoreSrc.includes('cleanPatch.downloadAcceleration = normalizeDownloadAccelerationSettings('),
+    'update 处需归一化 downloadAcceleration（钳制后落盘）'
+  )
+  assert.ok(
+    settingsStoreSrc.includes('downloadAcceleration: DownloadAccelerationSettings'),
+    'Settings 接口必须包含 downloadAcceleration'
+  )
+  const browserPageSrc = readSrc('src/renderer/src/components/settings/pages/BrowserPage.vue')
+  for (const anchor of [
+    'browser.downloadAcceleration.enabled',
+    'browser.downloadAcceleration.connections',
+    'browser.downloadAcceleration.chunkSizeMB'
+  ]) {
+    assert.ok(browserPageSrc.includes(`setting-id="${anchor}"`), `BrowserPage 缺少设置项锚点 ${anchor}`)
+  }
+  assert.ok(
+    browserPageSrc.includes('settingsStore.update') && browserPageSrc.includes('downloadAcceleration:'),
+    'BrowserPage 必须走现有 settingsStore.update 持久化链路'
+  )
+  const popoverSrc2 = readSrc('src/renderer/src/components/center/BrowserDownloadPopover.vue')
+  assert.ok(popoverSrc2.includes("from '../../utils/eta'"), '浮层必须复用 utils/eta 的 formatEta')
+  assert.ok(popoverSrc2.includes('browser.downloadEta'), '浮层必须展示 ETA')
+  assert.ok(popoverSrc2.includes('browser.downloadConnectionsUnit'), '浮层必须展示并发连接数')
+  assert.ok(popoverSrc2.includes('browser.downloadAcceleratedTag'), '浮层必须展示加速标记')
+  assert.ok(popoverSrc2.includes('const conn = item.connections'), '并发标识取 item.connections')
+  assert.ok(popoverSrc2.includes('conn > 1'), '并发标识仅在 connections > 1 时显示')
+  assert.ok(popoverSrc2.includes('eta > 0'), 'ETA 仅在 etaSeconds > 0 时显示')
+  const zh2 = JSON.parse(readSrc('src/renderer/src/i18n/locales/zh-CN.json'))
+  const en2 = JSON.parse(readSrc('src/renderer/src/i18n/locales/en.json'))
+  for (const key of ['downloadEta', 'downloadConnectionsUnit', 'downloadAcceleratedTag']) {
+    assert.equal(typeof zh2.browser[key], 'string', `zh-CN 缺少 browser.${key}`)
+    assert.equal(typeof en2.browser[key], 'string', `en 缺少 browser.${key}`)
+    const placeholders = (s) => (s.match(/\{\w+\}/g) || []).sort().join(',')
+    assert.equal(
+      placeholders(zh2.browser[key]),
+      placeholders(en2.browser[key]),
+      `browser.${key} 占位符必须一致`
+    )
+  }
+  for (const key of [
+    'downloadSection',
+    'downloadSectionSubtitle',
+    'downloadAccelerate',
+    'downloadAccelerateDesc',
+    'downloadConnections',
+    'downloadConnectionsDesc',
+    'downloadConnectionsUnit',
+    'downloadChunkSize',
+    'downloadChunkSizeDesc',
+    'downloadChunkSizeUnit'
+  ]) {
+    assert.equal(typeof zh2.settingsV2.browser[key], 'string', `zh-CN 缺少 settingsV2.browser.${key}`)
+    assert.equal(typeof en2.settingsV2.browser[key], 'string', `en 缺少 settingsV2.browser.${key}`)
+  }
 
   const pkg = JSON.parse(readSrc('package.json'))
   assert.equal(
