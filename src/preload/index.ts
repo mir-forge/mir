@@ -122,6 +122,18 @@ import type {
   RemoteStat,
   RemoteWriteResult
 } from '@shared/remoteProject'
+import type { MergeStrategy, MirpackManifest } from '@shared/mirpack'
+import type {
+  ApplyRequest,
+  ApplyResult,
+  ExportRequest,
+  ExportResponse,
+  InspectRequest,
+  InspectResponse,
+  RollbackRequest
+} from '../main/dataTransfer'
+import type { DomainInspect } from '../main/dataTransfer/apply'
+import type { SnapshotManifest } from '../main/dataTransfer/snapshot'
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Store
@@ -817,5 +829,58 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_e: Electron.IpcRendererEvent, progress: StorageProgress) => cb(progress)
     ipcRenderer.on('resources:storage-progress', listener)
     return () => ipcRenderer.removeListener('resources:storage-progress', listener)
+  },
+
+  // -------------------------------------------------------------------------
+  // 数据导入导出（.mirpack）
+  // -------------------------------------------------------------------------
+  dataTransfer: {
+    /** 数据域清单 / 预设（UI 渲染用） */
+    describe: (): Promise<{
+      ok: boolean
+      ext: string
+      defaultPreset: string
+      domains: Array<{
+        id: string
+        titleKey: string
+        defaultIncluded: boolean
+        sensitive: boolean
+        requiresRestart: boolean
+        source: string
+        forceEncryption: boolean
+      }>
+      presets: Array<{ id: string; titleKey: string; domains: string[]; defaultIncluded: boolean }>
+      allDomains: string[]
+    }> => ipcRenderer.invoke('dataTransfer:describe'),
+    /** 导出：主进程弹保存对话框并写盘 */
+    exportPack: (request: ExportRequest): Promise<ExportResponse> =>
+      ipcRenderer.invoke('dataTransfer:export', request),
+    /** 选择要导入的 .mirpack 文件 */
+    pickImportFile: (): Promise<string | null> =>
+      ipcRenderer.invoke('dataTransfer:pickImportFile'),
+    /** 包基本信息（是否需要口令） */
+    peek: (filePath: string): Promise<{ exists: boolean; bytes: number; encrypted: boolean }> =>
+      ipcRenderer.invoke('dataTransfer:peek', filePath),
+    /** dry-run 预检：包信息 + 每域 diff 明细（不写盘） */
+    inspect: (request: InspectRequest): Promise<InspectResponse & {
+      domains: DomainInspect[]
+      manifest?: MirpackManifest
+    }> => ipcRenderer.invoke('dataTransfer:inspect', request),
+    /** 执行导入（写前快照 + 按域策略合并 + 失败回滚） */
+    apply: (request: ApplyRequest): Promise<ApplyResult> =>
+      ipcRenderer.invoke('dataTransfer:apply', request),
+    /** 回滚到某份导入前快照 */
+    rollback: (request: RollbackRequest): Promise<{
+      ok: boolean
+      snapshotId: string
+      restoredFiles?: number
+      removedFiles?: number
+      restoredKeys?: number
+      removedKeys?: number
+      error?: string
+    }> => ipcRenderer.invoke('dataTransfer:rollback', request),
+    /** 列出可用导入快照（最近 5 份） */
+    listSnapshots: (): Promise<{ ok: boolean; snapshots: SnapshotManifest[]; error?: string }> =>
+      ipcRenderer.invoke('dataTransfer:listSnapshots')
   }
 })

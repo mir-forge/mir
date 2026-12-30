@@ -24,6 +24,7 @@ if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
 }
 
 import { setupIpcHandlers } from './ipc'
+import { registerDataTransferIpc } from './dataTransfer'
 import { clearMainWindowWebContentsIdIfCurrent, setMainWindowWebContentsId } from './assistant/tabTargets'
 import { killAllPtyProcesses } from './pty'
 import { stopResourceMonitor } from './resources/monitor'
@@ -628,6 +629,8 @@ app.whenReady().then(async () => {
   initBrowserDownloads(() => mainWindow, popupTracker)
   setupMenu()
   setupIpcHandlers()
+  // 数据导入导出（.mirpack）：导出 / 预检 / 导入 / 回滚 / 快照
+  registerDataTransferIpc()
   void warmupShellPath()
   void initScheduler().catch((err) => {
     console.warn('[scheduler] initScheduler failed:', err)

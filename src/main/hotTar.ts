@@ -4,7 +4,8 @@
  * 特点：
  * - 确定性打包：文件按 POSIX 路径字典序排列，mtime 固定为 0，uid/gid 固定为 0，
  *   确保未改动的文件在前后两次构建中产生字节级一致的 tar 切片，最大化差分补丁压缩率。
- * - 支持 USTAR prefix（最长 155 + 100 = 255 字符路径）。
+ * - 支持 USTAR prefix（最长 155 + 100 = 255 字符路径）；超过 255 字节的路径改用
+ *   GNU `././@LongLink`（typeflag `L`）长路径条目，往返不丢名字。
  * - 安全解包：严格校验路径穿越（拒绝 `..` 与绝对路径），仅提取普通文件与目录。
  */
 
@@ -46,7 +47,7 @@ function readString(buf: Buffer, offset: number, length: number): string {
   return slice.subarray(0, nul === -1 ? slice.length : nul).toString('utf8')
 }
 
-function splitUstarPath(posixPath: string): { name: string; prefix: string } {
+function splitUstarPath(posixPath: string): { name: string; prefix: string } | null {
   if (Buffer.byteLength(posixPath, 'utf8') <= 100) {
     return { name: posixPath, prefix: '' }
   }
@@ -58,7 +59,54 @@ function splitUstarPath(posixPath: string): { name: string; prefix: string } {
       return { name, prefix }
     }
   }
-  throw new Error(`Tar entry path exceeds USTAR limit (255 bytes): ${posixPath}`)
+  return null
+}
+
+/** 生成一个 512 字节 header（USTAR，typeflag 可指定为 'L' 等）。 */
+function buildHeader(options: {
+  name: string
+  prefix?: string
+  size: number
+  mode: number
+  typeFlag: string
+}): Buffer {
+  const header = Buffer.alloc(512, 0)
+  header.write(options.name, 0, 100, 'utf8')
+  writeOctal(header, 100, 8, options.mode)
+  writeOctal(header, 108, 8, 0) // uid
+  writeOctal(header, 116, 8, 0) // gid
+  writeOctal(header, 124, 12, options.size)
+  writeOctal(header, 136, 12, 0) // deterministic mtime = 0
+  header.fill(0x20, 148, 156) // checksum placeholder (spaces)
+  header[156] = options.typeFlag.charCodeAt(0)
+  header.write('ustar\0', 257, 6, 'ascii')
+  header.write('00', 263, 2, 'ascii')
+  if (options.prefix) {
+    header.write(options.prefix, 345, 155, 'utf8')
+  }
+  let sum = 0
+  for (let i = 0; i < 512; i++) sum += header[i]
+  const chk = sum.toString(8).padStart(6, '0')
+  header.write(chk, 148, 6, 'ascii')
+  header[154] = 0
+  header[155] = 0x20
+  return header
+}
+
+/** 数据体 + 512 字节对齐填充 */
+function pushData(chunks: Buffer[], data: Buffer): void {
+  if (data.length > 0) {
+    chunks.push(data)
+    const rem = data.length % 512
+    if (rem !== 0) chunks.push(Buffer.alloc(512 - rem, 0))
+  }
+}
+
+/** GNU LongLink：`././@LongLink` 条目携带超长路径（NUL 结尾） */
+function pushLongLink(chunks: Buffer[], longPath: string, mode: number): void {
+  const data = Buffer.from(`${longPath}\0`, 'utf8')
+  chunks.push(buildHeader({ name: '././@LongLink', size: data.length, mode, typeFlag: 'L' }))
+  pushData(chunks, data)
 }
 
 /**
@@ -73,38 +121,33 @@ export function createTarBuffer(entries: TarEntryInput[]): Buffer {
     if (!cleanName || cleanName.includes('..')) {
       throw new Error(`Invalid tar entry name: ${entry.name}`)
     }
-    const { name, prefix } = splitUstarPath(cleanName)
-    const header = Buffer.alloc(512, 0)
-
-    header.write(name, 0, 100, 'utf8')
-    writeOctal(header, 100, 8, entry.mode ?? 0o644)
-    writeOctal(header, 108, 8, 0) // uid
-    writeOctal(header, 116, 8, 0) // gid
-    writeOctal(header, 124, 12, entry.data.length)
-    writeOctal(header, 136, 12, 0) // deterministic mtime = 0
-    header.fill(0x20, 148, 156) // checksum placeholder (spaces)
-    header[156] = 0x30 // '0' regular file
-    header.write('ustar\0', 257, 6, 'ascii')
-    header.write('00', 263, 2, 'ascii')
-    if (prefix) {
-      header.write(prefix, 345, 155, 'utf8')
+    const mode = entry.mode ?? 0o644
+    const split = splitUstarPath(cleanName)
+    if (!split) {
+      // 超过 USTAR 上限（255 字节）：先写 GNU LongLink，再写一个占位名的真实条目
+      pushLongLink(chunks, cleanName, mode)
+      const tail = cleanName.split('/').pop() ?? 'entry'
+      chunks.push(
+        buildHeader({
+          name: tail.slice(-60) || 'entry',
+          size: entry.data.length,
+          mode,
+          typeFlag: '0'
+        })
+      )
+      pushData(chunks, entry.data)
+      continue
     }
-
-    let sum = 0
-    for (let i = 0; i < 512; i++) sum += header[i]
-    const chk = sum.toString(8).padStart(6, '0')
-    header.write(chk, 148, 6, 'ascii')
-    header[154] = 0
-    header[155] = 0x20
-
-    chunks.push(header)
-    if (entry.data.length > 0) {
-      chunks.push(entry.data)
-      const rem = entry.data.length % 512
-      if (rem !== 0) {
-        chunks.push(Buffer.alloc(512 - rem, 0))
-      }
-    }
+    chunks.push(
+      buildHeader({
+        name: split.name,
+        prefix: split.prefix,
+        size: entry.data.length,
+        mode,
+        typeFlag: '0'
+      })
+    )
+    pushData(chunks, entry.data)
   }
 
   // Two 512-byte zero blocks mark EOF
@@ -118,6 +161,7 @@ export function createTarBuffer(entries: TarEntryInput[]): Buffer {
 export function parseTarBuffer(tarBuf: Buffer): TarExtractedEntry[] {
   const entries: TarExtractedEntry[] = []
   let offset = 0
+  let pendingLongName = ''
 
   while (offset + 512 <= tarBuf.length) {
     const header = tarBuf.subarray(offset, offset + 512)
@@ -158,8 +202,18 @@ export function parseTarBuffer(tarBuf: Buffer): TarExtractedEntry[] {
     const padded = Math.ceil(size / 512) * 512
     offset += padded
 
+    if (typeFlag === 'L') {
+      // GNU LongLink：载荷是下一条目的完整路径（NUL 结尾）
+      pendingLongName = readString(data, 0, data.length)
+      continue
+    }
+
     if (typeFlag === '0' || typeFlag === '\0') {
-      entries.push({ name: fullName, data, mode })
+      const finalName = pendingLongName || fullName
+      pendingLongName = ''
+      entries.push({ name: finalName, data, mode })
+    } else {
+      pendingLongName = ''
     }
   }
 

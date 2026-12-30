@@ -25,12 +25,13 @@ export const useBookmarkStore = defineStore('bookmarks', () => {
     return Array.from(set).sort((a, b) => a.localeCompare(b))
   })
 
-  async function load() {
-    if (loaded.value) return
+  /** 从 store 读出并校准为最终列表；读完后才一次性赋值，不先清空造成闪空 */
+  async function readFromStore(): Promise<void> {
     const stored = await window.electronAPI.storeGet('bookmarks')
+    let next: BookmarkItem[] = []
+    let migrated = false
     if (Array.isArray(stored)) {
-      let migrated = false
-      bookmarks.value = stored
+      next = stored
         .filter((item: any) => item && typeof item.url === 'string' && item.url.trim())
         .map((item: any) => {
           if (!item.id) migrated = true
@@ -43,8 +44,22 @@ export const useBookmarkStore = defineStore('bookmarks', () => {
             createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now()
           }
         })
-      if (migrated) await persist()
     }
+    // 判空/校准完成后再一次性赋值，全程没有空数组中间态
+    bookmarks.value = next
+    if (migrated) await persist()
+  }
+
+  async function load() {
+    if (loaded.value) return
+    await readFromStore()
+    loaded.value = true
+  }
+
+  /** 强制重读（导入 / 回滚后刷新用）：清掉 loaded 守卫，重新从 store 读取 */
+  async function reload() {
+    loaded.value = false
+    await readFromStore()
     loaded.value = true
   }
 
@@ -135,6 +150,7 @@ export const useBookmarkStore = defineStore('bookmarks', () => {
     bookmarks,
     folders,
     load,
+    reload,
     persist,
     findByUrl,
     isBookmarked,
