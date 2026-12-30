@@ -17,6 +17,9 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
   let initialized = false
   let unsub: (() => void) | null = null
   let pulseTimer: ReturnType<typeof setTimeout> | null = null
+  // 失败提示去重：同一文案 800ms 内不重复弹（对齐 utils/openTarget.ts 的 notifyFileNotFound）。
+  const FAILURE_TOAST_DEDUPE_MS = 800
+  const lastFailureToastAt = new Map<string, number>()
   // 单实例浮层的根 DOM 引用：document 上的 mousedown 判定以它为准，
   // 避免多宿主 / 多个 .bd-popover 时互相误判成「点了外面」。
   let popoverRoot: HTMLElement | null = null
@@ -152,6 +155,8 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
    * 下载操作失败的用户可见提示。
    * 必须带 `force: true`：settings.showNotificationToasts 默认为 false，
    * 不带 force 的 mir-notification 在默认配置下是静默 no-op（参考 utils/openTarget.ts）。
+   * 同一文案 800ms 内去重，避免连续点击同一失效条目叠加多条常驻 error toast
+   * （NotificationToast 的 error 类型 duration=0 且不去重）。
    */
   function notifyActionFailure(result: BrowserDownloadOpenResult | null | undefined): void {
     if (!result || result.ok) return
@@ -159,11 +164,20 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
     let text: string
     if (result.error === 'no-permission') {
       text = t('browser.downloadNoPermission')
-    } else if (result.error === 'file-gone' || result.error === 'missing-path') {
+    } else if (result.error === 'not-found-entry') {
+      // 不暴露内部错误码，也不带 {path} 占位符。
+      text = t('browser.downloadEntryNotFound')
+    } else if (result.error === 'missing-path') {
+      text = t('browser.downloadMissingPath')
+    } else if (result.error === 'file-gone') {
       text = t('browser.downloadFileGone', { path: result.path || '?' })
     } else {
-      text = t('browser.downloadOpenFailed', { message: result.message || result.error || '?' })
+      text = t('browser.downloadOpenFailed', { message: result.message || '?' })
     }
+    const now = Date.now()
+    const last = lastFailureToastAt.get(text)
+    if (last !== undefined && now - last < FAILURE_TOAST_DEDUPE_MS) return
+    lastFailureToastAt.set(text, now)
     window.dispatchEvent(
       new CustomEvent('mir-notification', {
         detail: { type: 'error', text, force: true }

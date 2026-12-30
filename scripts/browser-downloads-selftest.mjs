@@ -284,6 +284,71 @@ try {
     assert.ok(re.test(storeSrc), `${fn}() 必须消费结构化结果并提示失败`)
   }
 
+  // 5a. 失败提示去重（同一文案 800ms 内不重复弹）
+  assert.ok(
+    /FAILURE_TOAST_DEDUPE_MS\s*=\s*800/.test(storeSrc),
+    '失败提示需定义 800ms 去重窗口'
+  )
+  assert.ok(
+    storeSrc.includes('lastFailureToastAt.get(text)') && storeSrc.includes('lastFailureToastAt.set(text, now)'),
+    'notifyActionFailure 需按文案做短时间去重'
+  )
+
+  // 5b. 内部错误码不外露：not-found-entry / missing-path 单独映射友好文案
+  assert.ok(
+    /result\.error === 'not-found-entry'[\s\S]{0,200}browser\.downloadEntryNotFound/.test(storeSrc),
+    'not-found-entry 需映射到 downloadEntryNotFound（不暴露错误码）'
+  )
+  assert.ok(
+    /result\.error === 'missing-path'[\s\S]{0,200}browser\.downloadMissingPath/.test(storeSrc),
+    'missing-path 需映射到 downloadMissingPath（不带 {path}）'
+  )
+  const entryNotFoundIdx = storeSrc.indexOf("result.error === 'not-found-entry'")
+  const entryNotFoundBranch = storeSrc.slice(entryNotFoundIdx, storeSrc.indexOf('}', entryNotFoundIdx) + 1)
+  assert.equal(
+    entryNotFoundBranch.includes('downloadOpenFailed'),
+    false,
+    'not-found-entry 不能落到 downloadOpenFailed（会露出内部错误码）'
+  )
+  const missingPathIdx = storeSrc.indexOf("result.error === 'missing-path'")
+  const missingPathBranch = storeSrc.slice(missingPathIdx, storeSrc.indexOf('}', missingPathIdx) + 1)
+  assert.equal(
+    missingPathBranch.includes('{ path:'),
+    false,
+    'missing-path 文案不应带 {path} 参数'
+  )
+
+  // 5c. i18n key 中英齐平、占位符一致，且英文无权限文案不限定 Downloads folder
+  const zh = JSON.parse(readSrc('src/renderer/src/i18n/locales/zh-CN.json'))
+  const en = JSON.parse(readSrc('src/renderer/src/i18n/locales/en.json'))
+  for (const key of [
+    'downloadFileGone',
+    'downloadOpenFailed',
+    'downloadNoPermission',
+    'downloadEntryNotFound',
+    'downloadMissingPath'
+  ]) {
+    assert.equal(typeof zh.browser[key], 'string', `zh-CN 缺少 browser.${key}`)
+    assert.equal(typeof en.browser[key], 'string', `en 缺少 browser.${key}`)
+    assert.ok(zh.browser[key].trim().length > 0, `zh-CN browser.${key} 不能为空`)
+    assert.ok(en.browser[key].trim().length > 0, `en browser.${key} 不能为空`)
+    const placeholders = (s) => (s.match(/\{\w+\}/g) || []).sort().join(',')
+    assert.equal(
+      placeholders(zh.browser[key]),
+      placeholders(en.browser[key]),
+      `browser.${key} 中英占位符必须一致`
+    )
+  }
+  assert.equal(
+    /Downloads folder/.test(en.browser.downloadNoPermission),
+    false,
+    '英文无权限文案不应写死 Downloads folder'
+  )
+  assert.ok(
+    /file or folder/.test(en.browser.downloadNoPermission),
+    '英文无权限文案应为通用表述（file or folder）'
+  )
+
   console.log('browser-downloads selftest passed')
 } finally {
   if (noPermLocked) {
