@@ -713,11 +713,12 @@ const hotStatusLabel = computed(() => {
   if (updateFeedback.value?.status === 'checking') {
     return t('settingsV2.system.checking')
   }
-  if (updateFeedback.value?.status === 'downloading' || updateFeedback.value?.status === 'extracting') {
+  if (updateFeedback.value?.status === 'extracting') {
+    return t('updater.pillExtracting')
+  }
+  if (updateFeedback.value?.status === 'downloading') {
     const pct = typeof updateFeedback.value.progress === 'number' ? Math.round(updateFeedback.value.progress) : null
-    return pct !== null
-      ? t('updater.pillDownloading', { progress: pct })
-      : t('settingsV2.system.updateDownloading')
+    return pct !== null ? t('updater.pillDownloading', { progress: pct }) : t('updater.pillConnecting')
   }
   if (updateFeedback.value?.status === 'error') {
     return t('updater.pillError')
@@ -744,13 +745,14 @@ const updateFeedbackText = computed(() => {
       return t('settingsV2.system.updateStatusUpToDate')
     case 'available':
       return t('settingsV2.system.updateStatusAvailable', { version: ev.version || '' })
-    case 'downloading':
-    case 'extracting': {
+    case 'downloading': {
       const pct = typeof ev.progress === 'number' ? Math.round(ev.progress) : null
       return pct !== null
         ? t('settingsV2.system.updateStatusDownloadingPct', { version: ev.version || '', progress: pct })
         : t('settingsV2.system.updateStatusDownloading', { version: ev.version || '' })
     }
+    case 'extracting':
+      return t('updater.pillExtracting')
     case 'ready':
       return t('settingsV2.system.updateStatusReady', { version: ev.version || updaterInfo.value?.downloadedVersion || '' })
     case 'error':

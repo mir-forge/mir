@@ -33,10 +33,20 @@ export function formatUpdaterMenuState(
     }
   }
   if (e?.status === 'available' || e?.status === 'downloading') {
+    // progress 为空 = 已发起下载、还没收到首字节（连接中）：不渲染「0%」
+    if (typeof e.progress !== 'number') {
+      return {
+        label: isEn
+          ? `Connecting to update server… v${e.version ?? ''}`
+          : `正在连接更新服务器… v${e.version ?? ''}`,
+        enabled: false
+      }
+    }
+    const pct = Math.round(e.progress)
     return {
       label: isEn
-        ? `Downloading v${e.version ?? ''}… ${e.progress ?? 0}%`
-        : `正在下载 v${e.version ?? ''}… ${e.progress ?? 0}%`,
+        ? `Downloading v${e.version ?? ''}… ${pct}%`
+        : `正在下载 v${e.version ?? ''}… ${pct}%`,
       enabled: false
     }
   }

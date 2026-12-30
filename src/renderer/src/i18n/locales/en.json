@@ -703,6 +703,8 @@
     "pillUpToDate": "✓ Latest",
     "pillAvailable": "New v{version}",
     "pillDownloading": "Update {progress}%",
+    "pillConnecting": "Updating…",
+    "pillExtracting": "Extracting…",
     "pillRestartToUpdate": "Restart",
     "pillUpdateAvailable": "Update v{version}",
     "pillError": "Check failed",
@@ -711,6 +713,9 @@
     "pillTitleUpToDate": "Current version {version} is up to date",
     "pillTitleAvailable": "New version v{version} available, preparing update",
     "pillTitleDownloading": "Downloading update v{version} ({progress}%)",
+    "pillTitleConnecting": "Connecting to the download server for v{version}…",
+    "pillTitleWaiting": "Waiting {seconds}s, still downloading v{version}…",
+    "pillTitleExtracting": "Extracting update v{version}…",
     "pillTitleReadyAuto": "New version v{version} is downloaded and ready, click to restart now",
     "pillTitleReadyManual": "New version v{version} is ready, click to restart and update",
     "pillTitleError": "Update check failed: {message}"

@@ -121,6 +121,11 @@ type UpdaterStatus = 'idle' | 'checking' | 'available' | 'not-available' | 'down
 export interface UpdaterEvent {
   status: UpdaterStatus
   version?: string
+  /**
+   * 下载进度 0..100。
+   * 注意：`status: 'downloading'` 但 `progress` 为空 = 已发起下载、还没收到首字节（连接中），
+   * 渲染侧应显示「更新中…」而不是「更新 0%」；`status: 'extracting'` 不带 progress。
+   */
   progress?: number
   message?: string
   manual?: boolean
@@ -163,6 +168,15 @@ function emit(event: UpdaterEvent): void {
 const RETRY_DELAY_MS = 600
 const META_TIMEOUT_MS = 15_000
 const BUFFER_TIMEOUT_MS = 60_000
+const FILE_TIMEOUT_MS = 180_000
+const RANGE_TIMEOUT_MS = 60_000
+/**
+ * 首包（响应头）超时：`net.fetch` 走 Electron defaultSession（被 proxy.ts 设了
+ * networkProxy），在本机代理环境下偶发「连上但迟迟不返回响应头」。
+ * 之前只设了 AbortSignal.timeout(60s/180s) 一个总超时，于是用户会看到「更新 0%」僵死一分钟。
+ * 现在拆成「首包超时 + 总超时」两段：首包超时（8s）立即 abort 并回退到 https.get。
+ */
+const FIRST_BYTE_TIMEOUT_MS = 8_000
 
 class HttpStatusError extends Error {
   status: number
@@ -238,6 +252,159 @@ function resolveHttpsRedirectUrl(location: string, baseUrl: string): string {
   return next.toString()
 }
 
+/** 日志里的 URL 只保留 origin + path，查询串（可能带签名 token）一律剔除。 */
+function redactUrlForLog(raw: string): string {
+  try {
+    const u = new URL(raw)
+    return `${u.origin}${u.pathname}${u.search ? '?<redacted>' : ''}`
+  } catch {
+    return raw.split('?')[0]
+  }
+}
+
+type FetchTimeoutKind = 'first-byte' | 'total' | null
+
+interface FetchSignalGuard {
+  signal: AbortSignal
+  /** 收到响应头后调用：取消首包计时，开始总超时计时。 */
+  onFirstByte(): void
+  /** 请求 / 读体结束后调用：清掉全部定时器，不留悬挂 socket / timer。 */
+  dispose(): void
+  /** 本次 abort 若由超时触发，返回超时类型。 */
+  timeoutKind(): FetchTimeoutKind
+}
+
+function createFetchSignalGuard(firstByteMs: number, totalMs: number): FetchSignalGuard {
+  const controller = new AbortController()
+  let kind: FetchTimeoutKind = null
+  let firstByteTimer: ReturnType<typeof setTimeout> | null = null
+  let totalTimer: ReturnType<typeof setTimeout> | null = null
+
+  const abortWith = (k: Exclude<FetchTimeoutKind, null>): void => {
+    if (controller.signal.aborted) return
+    kind = k
+    controller.abort()
+  }
+  const clearFirstByteTimer = (): void => {
+    if (firstByteTimer) {
+      clearTimeout(firstByteTimer)
+      firstByteTimer = null
+    }
+  }
+
+  firstByteTimer = setTimeout(() => abortWith('first-byte'), firstByteMs)
+  firstByteTimer.unref?.()
+
+  return {
+    signal: controller.signal,
+    onFirstByte: () => {
+      clearFirstByteTimer()
+      if (!totalTimer && !controller.signal.aborted) {
+        totalTimer = setTimeout(() => abortWith('total'), totalMs)
+        totalTimer.unref?.()
+      }
+    },
+    dispose: () => {
+      clearFirstByteTimer()
+      if (totalTimer) {
+        clearTimeout(totalTimer)
+        totalTimer = null
+      }
+    },
+    timeoutKind: () => kind
+  }
+}
+
+interface NetFetchFallbackOptions {
+  /** 日志标签，例如 downloadBuffer / atom feed HTTP */
+  label: string
+  url: string
+  /** 总超时（从收到响应头开始计时）：meta 15s / buffer 60s / range 60s / file 180s */
+  totalTimeoutMs: number
+  /** 首包（响应头）超时，缺省 FIRST_BYTE_TIMEOUT_MS */
+  firstByteMs?: number
+}
+
+/**
+ * 双路径下载：先 `net.fetch`（走 Electron defaultSession / 系统代理），
+ * 首包超时或网络错误时顺序回退到 `https.get`（Node 直连）。
+ *
+ * - 首条路径成功就直接返回，不做双路并发下载（避免双倍流量）。
+ * - `https.get` 也失败时，若上次 `net.fetch` 不是被超时掐断的，再给 `net.fetch` 一次机会
+ *   （保证「必须走代理才能出网」的用户仍能更新）。
+ * - HTTP 状态码错误（HttpStatusError）是确定性结果，不回退也不重试。
+ */
+async function withNetFetchFallback<T>(
+  opts: NetFetchFallbackOptions,
+  runNetFetch: (guard: FetchSignalGuard) => Promise<T>,
+  runHttps: () => Promise<T>
+): Promise<T> {
+  const firstByteMs = opts.firstByteMs ?? FIRST_BYTE_TIMEOUT_MS
+  const safeUrl = redactUrlForLog(opts.url)
+  let netFetchFailure = ''
+  let netFetchTimedOut = false
+
+  if (canUseElectronNetFetch()) {
+    const guard = createFetchSignalGuard(firstByteMs, opts.totalTimeoutMs)
+    try {
+      const result = await runNetFetch(guard)
+      guard.dispose()
+      return result
+    } catch (err) {
+      guard.dispose()
+      if (err instanceof HttpStatusError) throw err
+      const kind = guard.timeoutKind()
+      netFetchFailure =
+        kind === 'first-byte'
+          ? `first-byte timeout after ${firstByteMs}ms`
+          : kind === 'total'
+            ? `total timeout after ${opts.totalTimeoutMs}ms`
+            : err instanceof Error
+              ? err.message
+              : String(err)
+      netFetchTimedOut = kind !== null
+      logToFile(`${opts.label} net.fetch ${netFetchFailure} url=${safeUrl} -> fallback https.get`)
+    }
+  }
+
+  try {
+    return await runHttps()
+  } catch (httpsErr) {
+    if (httpsErr instanceof HttpStatusError) throw httpsErr
+    const httpsMsg = httpsErr instanceof Error ? httpsErr.message : String(httpsErr)
+    logToFile(`${opts.label} https.get failed (${httpsMsg}) url=${safeUrl}`)
+    if (canUseElectronNetFetch() && !netFetchTimedOut) {
+      const guard = createFetchSignalGuard(firstByteMs, opts.totalTimeoutMs)
+      try {
+        const result = await runNetFetch(guard)
+        guard.dispose()
+        logToFile(`${opts.label} net.fetch retry succeeded url=${safeUrl}`)
+        return result
+      } catch (retryErr) {
+        guard.dispose()
+        if (retryErr instanceof HttpStatusError) throw retryErr
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr)
+        logToFile(`${opts.label} net.fetch retry failed (${retryMsg}) url=${safeUrl}`)
+      }
+    }
+    const parts = [netFetchFailure ? `net.fetch: ${netFetchFailure}` : '', `https.get: ${httpsMsg}`].filter(Boolean)
+    throw new Error(`${opts.label} failed url=${safeUrl} (${parts.join(' | ')})`)
+  }
+}
+
+/** 把「已收字节 / 总字节」映射成 1..100 的百分比回调（去重，首字节即 ≥1%，不再出现 0%）。 */
+function createPctReporter(onProgress?: (p: number) => void): (received: number, total: number) => void {
+  let lastPct = -1
+  return (received: number, total: number) => {
+    if (!onProgress || !total || received <= 0) return
+    const pct = Math.min(100, Math.max(1, Math.round((received / total) * 100)))
+    if (pct !== lastPct) {
+      lastPct = pct
+      onProgress(pct)
+    }
+  }
+}
+
 function httpsGetText(url: string, timeoutMs: number, label: string, redirects = 0): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
   if (redirects > 5) {
@@ -282,24 +449,23 @@ function httpsGetText(url: string, timeoutMs: number, label: string, redirects =
 }
 
 async function fetchTextWithProxy(url: string, label: string, timeoutMs = META_TIMEOUT_MS): Promise<string> {
-  return withTransientRetry(label, async () => {
-    if (canUseElectronNetFetch()) {
-      try {
+  return withTransientRetry(label, () =>
+    withNetFetchFallback(
+      { label, url, totalTimeoutMs: timeoutMs },
+      async (guard) => {
         const res = await net.fetch(url, {
           headers: { 'User-Agent': UA },
-          signal: AbortSignal.timeout(timeoutMs)
+          signal: guard.signal
         })
+        guard.onFirstByte()
         if (!res.ok) {
           throw new HttpStatusError(res.status, label)
         }
         return await res.text()
-      } catch (err) {
-        if (err instanceof HttpStatusError) throw err
-        logToFile(`${label} net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
-      }
-    }
-    return httpsGetText(url, timeoutMs, label)
-  })
+      },
+      () => httpsGetText(url, timeoutMs, label)
+    )
+  )
 }
 
 /**
@@ -383,12 +549,14 @@ async function downloadFile(
   onProgress: (p: number) => void,
   redirects = 0
 ): Promise<void> {
-  if (canUseElectronNetFetch()) {
-    try {
+  return withNetFetchFallback(
+    { label: 'downloadFile', url, totalTimeoutMs: FILE_TIMEOUT_MS },
+    async (guard) => {
       const res = await net.fetch(url, {
         headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(180000)
+        signal: guard.signal
       })
+      guard.onFirstByte()
       if (!res.ok) {
         throw new HttpStatusError(res.status)
       }
@@ -410,8 +578,8 @@ async function downloadFile(
               })
             }
             received += buf.length
-            if (total) {
-              const pct = Math.min(100, Math.round((received / total) * 100))
+            if (total && received > 0) {
+              const pct = Math.min(100, Math.max(1, Math.round((received / total) * 100)))
               if (pct !== lastPct) {
                 lastPct = pct
                 onProgress(pct)
@@ -437,12 +605,9 @@ async function downloadFile(
         }
         throw err
       }
-    } catch (err) {
-      if (err instanceof HttpStatusError) throw err
-      logToFile(`downloadFile net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
-    }
-  }
-  return downloadFileViaHttps(url, dest, onProgress, redirects)
+    },
+    () => downloadFileViaHttps(url, dest, onProgress, redirects)
+  )
 }
 
 function downloadFileViaHttps(
@@ -496,8 +661,8 @@ function downloadFileViaHttps(
     let lastPct = -1
     res.on('data', (chunk: Buffer) => {
       received += chunk.length
-      if (total) {
-        const pct = Math.min(100, Math.round((received / total) * 100))
+      if (total && received > 0) {
+        const pct = Math.min(100, Math.max(1, Math.round((received / total) * 100)))
         if (pct !== lastPct) {
           lastPct = pct
           onProgress(pct)
@@ -536,7 +701,7 @@ function downloadFileViaHttps(
     }
     reject(err)
   })
-  req.setTimeout(180000, () => {
+  req.setTimeout(FILE_TIMEOUT_MS, () => {
     req.destroy(new Error('download timeout'))
   })
   return promise
@@ -830,28 +995,54 @@ function isRedirectStatus(status: number): boolean {
 // Download a specific byte range from a URL. Uses net.fetch first so it
 // respects Electron session/global proxy (including SOCKS5/HTTP), and falls
 // back to the keep-alive https.Agent if net.fetch is unavailable or fails.
-async function downloadRange(url: string, start: number, end: number): Promise<Buffer> {
-  if (canUseElectronNetFetch()) {
-    try {
+// `onBytes` reports the cumulative bytes received for this range (for
+// byte-level progress on delta downloads).
+async function downloadRange(
+  url: string,
+  start: number,
+  end: number,
+  onBytes?: (received: number) => void
+): Promise<Buffer> {
+  return withNetFetchFallback(
+    { label: 'downloadRange', url, totalTimeoutMs: RANGE_TIMEOUT_MS },
+    async (guard) => {
       const res = await net.fetch(url, {
         headers: { 'User-Agent': UA, Range: `bytes=${start}-${end - 1}` },
-        signal: AbortSignal.timeout(60000)
+        signal: guard.signal
       })
+      guard.onFirstByte()
       if (res.status !== 206 && res.status !== 200) {
-        throw new HttpStatusError(res.status)
+        throw new HttpStatusError(res.status, 'range request')
       }
-      return Buffer.from(await res.arrayBuffer())
-    } catch (err) {
-      if (err instanceof HttpStatusError) {
-        throw new Error(`range request HTTP ${err.status}`)
+      if (!res.body) {
+        const buf = Buffer.from(await res.arrayBuffer())
+        onBytes?.(buf.length)
+        return buf
       }
-      logToFile(`downloadRange net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
-    }
-  }
-  return downloadRangeViaHttps(url, start, end)
+      const reader = res.body.getReader()
+      const chunks: Buffer[] = []
+      let received = 0
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const buf = Buffer.from(value)
+        chunks.push(buf)
+        received += buf.length
+        onBytes?.(received)
+      }
+      return Buffer.concat(chunks)
+    },
+    () => downloadRangeViaHttps(url, start, end, onBytes)
+  )
 }
 
-function downloadRangeViaHttps(url: string, start: number, end: number, redirects = 0): Promise<Buffer> {
+function downloadRangeViaHttps(
+  url: string,
+  start: number,
+  end: number,
+  onBytes?: (received: number) => void,
+  redirects = 0
+): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
   if (redirects > 5) {
     reject(new Error('too many redirects'))
@@ -877,7 +1068,7 @@ function downloadRangeViaHttps(url: string, start: number, end: number, redirect
         reject(err instanceof Error ? err : new Error(String(err)))
         return
       }
-      downloadRangeViaHttps(nextUrl, start, end, redirects + 1).then(resolve, reject)
+      downloadRangeViaHttps(nextUrl, start, end, onBytes, redirects + 1).then(resolve, reject)
       return
     }
     if (status !== 206 && status !== 200) {
@@ -886,15 +1077,41 @@ function downloadRangeViaHttps(url: string, start: number, end: number, redirect
       return
     }
     const chunks: Buffer[] = []
-    res.on('data', (c: Buffer) => chunks.push(c))
+    let received = 0
+    res.on('data', (c: Buffer) => {
+      chunks.push(c)
+      received += c.length
+      onBytes?.(received)
+    })
     res.on('end', () => resolve(Buffer.concat(chunks)))
     // Without this, a mid-body socket reset leaves the chunk array retained
     // until the 60s timeout (downloadRange runs many in parallel).
     res.on('error', reject)
   })
   req.on('error', reject)
+  // 保持字面量 60000（与 RANGE_TIMEOUT_MS 一致）：该函数会被 scripts/updater-selftest.mjs
+  // 单独抽出来编译跑跳转回归，不能依赖模块级常量。
   req.setTimeout(60000, () => req.destroy(new Error('range request timeout')))
   return promise
+}
+
+/**
+ * 单 range 的字节级进度累加器（**单调不回退**）。
+ * 回退到 https.get 时 onBytes 会从 0 重新回调，这里用 maxSeen 保证只上报增量、不出现负增量；
+ * 并发多个 range 各自持有独立实例，只通过 onDelta 把增量加到共享总量上，互不串味。
+ * 返回的 track 可直接当 downloadRange 的 onBytes 回调，也可在末尾用实际 buf.length 兑底。
+ */
+function createRangeProgressTracker(
+  rangeSize: number,
+  onDelta: (deltaBytes: number) => void
+): (received: number) => void {
+  let maxSeen = 0
+  return (received: number) => {
+    const clamped = Math.max(0, Math.min(received, rangeSize))
+    if (clamped <= maxSeen) return
+    onDelta(clamped - maxSeen)
+    maxSeen = clamped
+  }
 }
 
 // Assemble the new zip using delta: copy unchanged blocks from old zip
@@ -925,25 +1142,37 @@ async function assembleDeltaZip(
   const rangeBuffers = new Map<number, Buffer>() // keyed by startBlock
   const totalDownload = ranges.reduce((sum, r) => sum + (r.endOffset - r.startOffset), 0)
 
+  // 字节级进度：累计已收字节 / totalDownload，映射到 1..99（避免 1~2 个 range 时长时间 0%）
+  let receivedBytes = 0
+  let lastProgressPct = -1
+  const reportDownloadProgress = (): void => {
+    if (totalDownload <= 0) return
+    const pct = Math.min(99, Math.max(1, Math.round((receivedBytes / totalDownload) * 100)))
+    if (pct !== lastProgressPct) {
+      lastProgressPct = pct
+      onProgress(pct)
+    }
+  }
+
   logToFile(`downloading ${ranges.length} ranges in parallel, total=${totalDownload} bytes (${Math.round(totalDownload / 1024 / 1024)}MB)`)
   const dlStart = Date.now()
 
   const downloadPromises = ranges.map(async (range) => {
-    const buf = await downloadRange(cdnUrl, range.startOffset, range.endOffset)
+    const rangeSize = range.endOffset - range.startOffset
+    // 单调不回退：回退到 https.get 时 onBytes 会从 0 重新回调，用 maxSeen 保证只增不减；
+    // 每个 range 持有独立累加器，只通过共享的 receivedBytes 加增量，并发不串味。
+    const track = createRangeProgressTracker(rangeSize, (delta) => {
+      receivedBytes += delta
+      reportDownloadProgress()
+    })
+    const buf = await downloadRange(cdnUrl, range.startOffset, range.endOffset, track)
+    // 兑底：某些响应没有分块回调时，按实际收到的字节数补齐；
+    // 用 buf.length 而不是 rangeSize，避免短响应（服务器返回短于 range 的 200）把进度提前抬到 99%。
+    track(buf.length)
     rangeBuffers.set(range.startBlock, buf)
     return buf.length
   })
-  // Track progress as downloads complete
-  let completedDownloads = 0
-  const progressTracker = ranges.map(async (range, idx) => {
-    const buf = await downloadPromises[idx]
-    completedDownloads++
-    if (totalDownload > 0) {
-      onProgress(Math.min(99, Math.round((completedDownloads / ranges.length) * 100)))
-    }
-    return buf
-  })
-  await Promise.all(progressTracker)
+  await Promise.all(downloadPromises)
 
   const dlMs = Date.now() - dlStart
   logToFile(`download complete in ${dlMs}ms (${Math.round(totalDownload / 1024 / (dlMs / 1000))} KB/s)`)
@@ -1110,17 +1339,11 @@ function httpsGetBuffer(url: string, onProgress?: (p: number) => void, redirects
     const total = parseInt(res.headers['content-length'] ?? '0', 10)
     const chunks: Buffer[] = []
     let received = 0
-    let lastPct = -1
+    const report = createPctReporter(onProgress)
     res.on('data', (chunk: Buffer) => {
       chunks.push(chunk)
       received += chunk.length
-      if (total && onProgress) {
-        const pct = Math.min(100, Math.round((received / total) * 100))
-        if (pct !== lastPct) {
-          lastPct = pct
-          onProgress(pct)
-        }
-      }
+      report(received, total)
     })
     res.on('end', () => resolve(Buffer.concat(chunks)))
     res.on('error', reject)
@@ -1131,48 +1354,41 @@ function httpsGetBuffer(url: string, onProgress?: (p: number) => void, redirects
 }
 
 async function downloadBuffer(url: string, onProgress?: (p: number) => void): Promise<Buffer> {
-  return withTransientRetry('downloadBuffer', async () => {
-    if (canUseElectronNetFetch()) {
-      try {
+  return withTransientRetry('downloadBuffer', () =>
+    withNetFetchFallback(
+      { label: 'downloadBuffer', url, totalTimeoutMs: BUFFER_TIMEOUT_MS },
+      async (guard) => {
         const res = await net.fetch(url, {
           headers: { 'User-Agent': UA },
-          signal: AbortSignal.timeout(BUFFER_TIMEOUT_MS)
+          signal: guard.signal
         })
+        guard.onFirstByte()
         if (!res.ok) {
           throw new HttpStatusError(res.status)
         }
+        const report = createPctReporter(onProgress)
         const total = parseInt(res.headers.get('content-length') ?? '0', 10)
-        if (res.body && onProgress) {
+        if (res.body) {
           const reader = res.body.getReader()
           const chunks: Buffer[] = []
           let received = 0
-          let lastPct = -1
           while (true) {
             const { done, value } = await reader.read()
             if (done) break
             const buf = Buffer.from(value)
             chunks.push(buf)
             received += buf.length
-            if (total) {
-              const pct = Math.min(100, Math.round((received / total) * 100))
-              if (pct !== lastPct) {
-                lastPct = pct
-                onProgress(pct)
-              }
-            }
+            report(received, total)
           }
           return Buffer.concat(chunks)
         }
-        const ab = await res.arrayBuffer()
-        onProgress?.(100)
-        return Buffer.from(ab)
-      } catch (err) {
-        if (err instanceof HttpStatusError) throw err
-        logToFile(`downloadBuffer net.fetch failed (${err instanceof Error ? err.message : String(err)}), falling back to https.get`)
-      }
-    }
-    return httpsGetBuffer(url, onProgress)
-  })
+        const buf = Buffer.from(await res.arrayBuffer())
+        report(buf.length, total || buf.length)
+        return buf
+      },
+      () => httpsGetBuffer(url, onProgress)
+    )
+  )
 }
 
 function findCachedCoreTarBySha(expectedSha: string): Buffer | null {
@@ -1417,7 +1633,6 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
         emit({
           status: 'downloading',
           version: targetVersion,
-          progress: 0,
           mode: 'hot-patch',
           downloadBytes: patch.size,
           message: `增量热更新 · ${formatByteSize(patch.size)}`,
@@ -1455,7 +1670,6 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
       emit({
         status: 'downloading',
         version: targetVersion,
-        progress: 0,
         mode: 'hot-core',
         downloadBytes: manifest.coreGzSize,
         message: `增量热更新 · ${formatByteSize(manifest.coreGzSize)}`,
@@ -1484,7 +1698,7 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
     }
 
     // 3. 解包 core 到 stagingDir
-    emit({ status: 'extracting', version: targetVersion, progress: 50, mode, downloadBytes: downloadedBytes, manual: activeManual })
+    emit({ status: 'extracting', version: targetVersion, mode, downloadBytes: downloadedBytes, manual: activeManual })
     safeRemoveDir(stagingDir)
     fs.mkdirSync(stagingDir, { recursive: true })
     extractTarToDir(coreTar, stagingDir)
@@ -1510,7 +1724,6 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
           emit({
             status: 'downloading',
             version: targetVersion,
-            progress: 0,
             mode: 'hot-patch',
             downloadBytes: downloadedBytes + vPatch.size,
             message: `增量热更新 · ${formatByteSize(downloadedBytes + vPatch.size)}`,
@@ -1549,7 +1762,6 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
         emit({
           status: 'downloading',
           version: targetVersion,
-          progress: 0,
           mode,
           downloadBytes: downloadedBytes + manifest.vendorGzSize,
           message: `增量热更新 · ${formatByteSize(downloadedBytes + manifest.vendorGzSize)}`,
@@ -1750,7 +1962,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
         const oldBm = await loadCachedBlockmap(localVersion)
         logToFile(`cached blockmap loaded: ${oldBm ? 'OK' : 'null'}`)
         if (oldBm) {
-          emit({ status: 'downloading', version: remoteVersion, progress: 0, manual: activeManual })
+          emit({ status: 'downloading', version: remoteVersion, message: '连接下载服务器…', manual: activeManual })
           logToFile(`downloading new blockmap from ${blockmapUrl}`)
           const newBm = await downloadBlockmap(blockmapUrl)
           logToFile(`new blockmap downloaded OK, checksums=${newBm.files[0]?.checksums.length}`)
@@ -1764,7 +1976,6 @@ async function checkForUpdate(manual: boolean): Promise<void> {
             emit({
               status: 'downloading',
               version: remoteVersion,
-              progress: 0,
               message: `增量更新 ${Math.round(totalDownload / 1024 / 1024)}MB / ${Math.round(newZipSize / 1024 / 1024)}MB`,
               manual: activeManual
             })
@@ -1801,7 +2012,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
     if (!usedDelta) {
       // Full download
       logToFile(`starting full download from ${assetUrl}`)
-      emit({ status: 'downloading', version: remoteVersion, progress: 0, manual: activeManual })
+      emit({ status: 'downloading', version: remoteVersion, message: '连接下载服务器…', manual: activeManual })
       await downloadFile(assetUrl, zipPath, (p) => {
         emit({ status: 'downloading', version: remoteVersion, progress: p, manual: activeManual })
       })
@@ -1823,7 +2034,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
     // Clean up old version cache (keep only current + new)
     cleanOldCache(localVersion, remoteVersion)
 
-    emit({ status: 'extracting', version: remoteVersion, progress: 0, manual: activeManual })
+    emit({ status: 'extracting', version: remoteVersion, manual: activeManual })
     const extractDir = path.join(tmpDir, 'extracted')
     await fsp.mkdir(extractDir, { recursive: true })
     await extractZip(zipPath, extractDir)
