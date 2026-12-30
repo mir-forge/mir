@@ -2057,10 +2057,10 @@ export class HarnessAgent implements Agent {
 
   private buildMirMemoryPrompt(session: HarnessSession): string {
     const hasMemory = Boolean(session.mcp.findTool('mcp__mir-ide__mir_remember') || session.mcp.findTool('mir_remember'))
-    const hasDispatch = Boolean(session.mcp.findTool('mcp__mir-ide__mir_task_dispatch') || session.mcp.findTool('mir_task_dispatch'))
-    if (!hasMemory && !hasDispatch && session.sessionRole !== 'assistant-main') {
-      return ''
-    }
+    const isMainAssistant = session.sessionRole === 'assistant-main'
+    // 工作规范（taskGuidance）按角色生成，不再依赖 mir_task_dispatch 是否可见：派发 / 派生类工具
+    // 已对分支与 Worker 隐藏（见 bridge.ts WORKER_DISALLOWED_TOOLS）。若仍以 hasDispatch 作为注入
+    // 条件，分支会话会整体丢失「分支会话工作规范」（回归；由 scripts/mir-harness-selftest.mjs 锁死）。
 
     const memoryPath = ASSISTANT_MEMORY_FILE
     let rawContent = ''
@@ -2079,10 +2079,8 @@ export class HarnessAgent implements Agent {
     const projectBudget = currentProjectMemoryBudget()
     const quota = (value: number, unit: string): string => (value > 0 ? `${value} ${unit}` : '不限')
 
-    const isMainAssistant = session.sessionRole === 'assistant-main'
-    const taskGuidance = hasDispatch || isMainAssistant
-      ? isMainAssistant
-        ? [
+    const taskGuidance = isMainAssistant
+      ? [
             '',
             '【Mirai 主会话职责定位与强制全流程编排规范（最高优先级）】',
             '你是用户的常驻技术主管 / 总控编排者（Orchestrator / Tech Lead），**物理上不具备**直接读取项目代码、编辑文件、执行终端命令或操作 Git 仓库的工具；所有涉及代码查看、方案探索、编码改动、测试验证、Git 提交与合流发布的工作，**必须**通过 `mir_task` + `mir_task_dispatch` 派发给分支/Worker 会话执行（并行隔离目录使用 `mir_worktree` 管理）。',
@@ -2125,16 +2123,21 @@ export class HarnessAgent implements Agent {
             '   - 尽可能逐项 `mir_task(action="check")` 勾选 `checklist` 后再置 `done`，不要随意用 `waiver` 敷衍跳过未验证项。',
             '   - 结单前快速核查是否暴露了新的长期用户偏好、纠偏、避坑经验或项目/流程规则；仅当确有长期价值增量时静默调用 `mir_remember` / `mir_memory_archive`（或要求实现/文档 Worker 写入项目 `.mir/rules.md` / Skill），无新增则直接结单汇报改动要点与验证证据。'
           ].join('\n')
-        : [
+      : [
             '',
             '【Mirai 分支会话工作规范】',
             '你是 Mirai 在当前工作区的分支/支线会话（已继承长期记忆与受控工具）：',
             '1. 专注于当前工作目录的代码分析、调研、设计、开发或独立验收任务，严禁再把任务转包/派发给其他 Agent。',
+            '1.1 **工具边界（与 bridge 服务端策略对齐）**：分支 / Worker 会话的 `mir_task` 仅只读（`list` / `get` / `history`），不能创建 / 修改任务，也不能派发 / 派生新会话（`mir_task_dispatch` / `mir_worktree` / `mir_spawn_agent` / `mir_ask_agent` 不可用）；`mir_schedule` 仅只读（`list` / `webhook_info`），定时任务的创建 / 修改 / 删除 / 触发只由 Mirai 主会话处理。需要写任务或对外调度时，在结论里说明请主会话接手。',
             '2. 若你的任务指令要求「只读调研（research）」或「独立验收（verify）」，请严格遵守只读边界，绝不擅自修改仓库文件，并输出结构化、带精确路径/行号与实测证据的报告。',
             '3. 若你是实现 Worker，请严格在分配的目录与文件边界内修改并执行必要验证，清晰列出改动文件与验证结果。',
             '4. **工作区预览与后台不抢焦点约定**：当需要在 IDE 中向用户打开文件预览（`mir_open_file`）、Git Diff（`mir_open_diff`）、网页/浏览器视图（`mir_open_web`）或终端预览时，**必须统一在 `mir-workspace`（Mirai 工作区，即 `projectId: "mir-workspace"`）中打开**，不要混用用户的其他普通代码项目工作区；且这些工具默认 `focus=false` 在 `mir-workspace` **后台**打开，不要切到前台打断用户，仅在用户明确要求“打开给我看 / 切过去”时才传 `focus: true`。**打开网页的唯一通道是 `mir_open_web`**（不再有隐藏的后台浏览器窗口：所有网页一律落 `mir-workspace` 标签页，默认 `focus=false` 后台打开同样不抢前台）：它返回标签编号 `tabNo`（即 `#N`），随后即可用 `mir_browser_read target="#N"` 读正文、`mir_browser_network_list target="#N"` 抓包、`mir_browser_eval target="#N"` 执行 JS；返回 `tabRegistered: false` 只表示 `<webview>` 尚未 dom-ready，稍后重试即可（也可用 `mir_browser_targets` 查看当前可用编号）。'
           ].join('\n')
-      : ''
+
+    if (!hasMemory && !isMainAssistant) {
+      // 没有记忆工具的会话（如精简 Worker）只注入工作规范，不注入记忆规范
+      return taskGuidance
+    }
 
     return [
       '【Mirai 长期记忆与主动记忆规范】',

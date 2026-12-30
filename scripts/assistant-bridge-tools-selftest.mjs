@@ -9,7 +9,11 @@
  *
  * 1. 主会话只能看到 / 调用白名单内工具（含 action 细粒度收窄与参数强制收口）；
  * 2. 白名单外工具对主会话既不可见也不可调用（哪怕模型幻觉出工具名）；
- * 3. Worker / 分支会话能力完全不受影响（最关键的回归项）。
+ * 3. 分支会话 / Worker 的边界：派发 / 派生类工具（mir_task_dispatch / mir_worktree / mir_ask_agent /
+ *    mir_spawn_agent）对两者既不可见也不可调用；分支会话的 mir_task 只读（写 action 一律拒绝），
+ *    Worker 的 mir_task 写权限保留；mir_schedule（间接派发通道）对分支 / Worker 一律只读
+ *    （list / webhook_info），create / update / delete / trigger 服务端拒绝；
+ *    只读会话历史工具（mir_read_agent / mir_history_* / mir_acp_history）保留。
  *
  * 另含「新增工具必须显式分类」审计：新增桥工具若忘记分类，本自测直接失败。
  *
@@ -450,23 +454,47 @@ for (const n of [...mustBeInvisible, 'mir_not_exist_tool']) {
   console.log(`      -> ${String(r.text).slice(0, 130)}`)
 }
 
-console.log('\n================ 6. 回归：Worker / 分支会话能力不受影响 ================')
-check('Worker 可见数 = 已注册 - 2', workerNames.length === declared.length - 2, `实际 ${workerNames.length}`)
-check('分支会话可见数 = 已注册 - 2', branchTools.length === declared.length - 2, `实际 ${branchTools.length}`)
+console.log('\n================ 6. 回归：Worker / 分支会话能力（派发/派生类工具已禁用） ================')
+const DISPATCH_DENIED_TOOLS = ['mir_task_dispatch', 'mir_worktree', 'mir_ask_agent', 'mir_spawn_agent']
+const branchNames = branchTools.map((t) => t.name)
+check(
+  'Worker 可见数 = 已注册 - 4（派发/派生类工具禁用）',
+  workerNames.length === declared.length - DISPATCH_DENIED_TOOLS.length,
+  `实际 ${workerNames.length}`
+)
+check(
+  '分支会话可见数 = 已注册 - 4（派发/派生类工具禁用）',
+  branchTools.length === declared.length - DISPATCH_DENIED_TOOLS.length,
+  `实际 ${branchTools.length}`
+)
+check(
+  'Worker / 分支会话隐藏的工具集恰好就是派发/派生类 4 个（多隐藏或漏隐藏都会失败）',
+  JSON.stringify(fullTools.map((t) => t.name).filter((n) => !workerNames.includes(n)).sort()) ===
+    JSON.stringify([...DISPATCH_DENIED_TOOLS].sort()) &&
+    JSON.stringify(fullTools.map((t) => t.name).filter((n) => !branchNames.includes(n)).sort()) ===
+      JSON.stringify([...DISPATCH_DENIED_TOOLS].sort()),
+  JSON.stringify({ workerHidden: fullTools.map((t) => t.name).filter((n) => !workerNames.includes(n)), branchHidden: fullTools.map((t) => t.name).filter((n) => !branchNames.includes(n)) })
+)
 for (const n of [...mustBeInvisible, 'mir_schedule', 'mir_updater', 'mir_remote_control', 'mir_acp_permissions', 'mir_window']) {
+  if (DISPATCH_DENIED_TOOLS.includes(n)) continue
   check(`Worker 仍可见 ${n}`, workerNames.includes(n))
+}
+for (const n of DISPATCH_DENIED_TOOLS) {
+  check(`Worker 不可见 ${n}`, !workerNames.includes(n))
+  check(`分支会话不可见 ${n}`, !branchNames.includes(n))
 }
 check('Worker 不可见 mir_task_dispatch（编排工具仅主会话）', !workerNames.includes('mir_task_dispatch'))
 check('Worker 不可见 mir_worktree（编排工具仅主会话）', !workerNames.includes('mir_worktree'))
 
-/* Worker 侧 schema / 描述必须与全量逐字一致（收窄绝不能外溢） */
+/* Worker 侧 schema / 描述必须与全量逐字一致（收窄绝不能外溢；mir_schedule 例外——它对非主会话统一只读收窄，见 6g） */
 const narrowedSet = new Set(narrowedTools)
 const workerDiff = workerTools.filter((t) => {
+  if (t.name === 'mir_schedule') return false
   const f = fullTools.find((x) => x.name === t.name)
   return !f || JSON.stringify(f) !== JSON.stringify(t)
 })
-check('Worker 清单与全量逐字一致（收窄未外溢）', workerDiff.length === 0, JSON.stringify(workerDiff.map((t) => t.name)))
-for (const name of narrowedTools.filter((n) => workerNames.includes(n))) {
+check('Worker 清单与全量逐字一致（收窄未外溢，mir_schedule 除外）', workerDiff.length === 0, JSON.stringify(workerDiff.map((t) => t.name)))
+for (const name of narrowedTools.filter((n) => workerNames.includes(n) && n !== 'mir_schedule')) {
   const w = workerTools.find((t) => t.name === name)
   const f = fullTools.find((t) => t.name === name)
   check(`Worker ${name} action enum 未收窄`, JSON.stringify(w.inputSchema.properties.action.enum) === JSON.stringify(f.inputSchema.properties.action.enum))
@@ -523,6 +551,253 @@ check('Worker /call mir_task_dispatch 仍被拒绝（原有编排隔离保持）
 console.log(`      -> ${String(wd.text).slice(0, 120)}`)
 const ww = await callTool('worker', 'mir_worktree', { action: 'list', repoPath: tmpdir() })
 check('Worker /call mir_worktree 仍被拒绝（原有编排隔离保持）', ww.isError === true)
+
+console.log('\n================ 6b. 分支会话 / Worker：派发类工具双保险禁用（可见性 + 服务端准入） ================')
+const ROLE_POLICY_MARK = '仅限 Mirai 主会话编排使用'
+for (const n of DISPATCH_DENIED_TOOLS) {
+  const b = await callTool('assistant-branch', n, { action: 'list', repoPath: tmpdir(), prompt: 'x' })
+  check(
+    `分支会话 /call ${n} 被服务端拒绝`,
+    b.isError === true && String(b.text).includes(ROLE_POLICY_MARK),
+    String(b.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(b.text).slice(0, 130)}`)
+}
+for (const n of ['mir_ask_agent', 'mir_spawn_agent']) {
+  const w = await callTool('worker', n, { prompt: 'x' })
+  check(
+    `Worker /call ${n} 被服务端拒绝`,
+    w.isError === true && String(w.text).includes(ROLE_POLICY_MARK),
+    String(w.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(w.text).slice(0, 130)}`)
+}
+for (const [role, n, args] of [
+  ['worker', 'mir_task_dispatch', { prompt: 'x' }],
+  ['worker', 'mir_worktree', { action: 'list', repoPath: tmpdir() }]
+]) {
+  const r = await callTool(role, n, args)
+  check(`${role} /call ${n} 被拒绝且文案带派发隔离标记`, r.isError === true && String(r.text).includes(ROLE_POLICY_MARK), String(r.text).slice(0, 200))
+}
+/* 源码级反证：禁用集合必须显式包含 4 个派发/派生工具名（从实现里删掉任一项，本断言必须变红） */
+{
+  const disallowedBlock = src.slice(src.indexOf('const WORKER_DISALLOWED_TOOLS'), src.indexOf('const BRANCH_READONLY_TOOL_ACTIONS'))
+  for (const n of DISPATCH_DENIED_TOOLS) {
+    check(`源码 WORKER_DISALLOWED_TOOLS 显式包含 ${n}`, disallowedBlock.includes(`'${n}'`), disallowedBlock.slice(0, 300))
+  }
+}
+
+console.log('\n================ 6c. 分支会话：mir_task 只读（写 action 一律拒绝，只读 action 放行） ================')
+const branchByName = new Map(branchTools.map((t) => [t.name, t]))
+const workerByName = new Map(workerTools.map((t) => [t.name, t]))
+const BRANCH_TASK_READONLY = ['list', 'get', 'history']
+const BRANCH_TASK_WRITE = ['create', 'update', 'check', 'transition', 'cascade_cancel']
+const branchTaskTool = branchByName.get('mir_task')
+const fullTaskTool = fullTools.find((t) => t.name === 'mir_task')
+const workerTaskTool = workerByName.get('mir_task')
+check('分支会话仍可见 mir_task（只读）', Boolean(branchTaskTool))
+check(
+  '分支会话 mir_task action enum 收窄为 list / get / history',
+  JSON.stringify(branchTaskTool?.inputSchema?.properties?.action?.enum) === JSON.stringify(BRANCH_TASK_READONLY),
+  JSON.stringify(branchTaskTool?.inputSchema?.properties?.action?.enum)
+)
+check(
+  '分支会话 mir_task 描述含「【分支会话可用 action】」说明',
+  String(branchTaskTool?.description ?? '').includes('【分支会话可用 action】'),
+  String(branchTaskTool?.description ?? '').slice(-160)
+)
+check(
+  '全量 mir_task 保留 8 个 action 且无分支/主会话限制说明',
+  JSON.stringify(fullTaskTool?.inputSchema?.properties?.action?.enum) ===
+    JSON.stringify(['create', 'update', 'check', 'transition', 'list', 'get', 'history', 'cascade_cancel']) &&
+    !fullTaskTool.description.includes('【分支会话可用 action】') &&
+    !fullTaskTool.description.includes('【主会话可用 action】'),
+  JSON.stringify(fullTaskTool?.inputSchema?.properties?.action?.enum)
+)
+check(
+  'Worker mir_task 仍与全量逐字一致（分支只读收窄未外溢到 Worker）',
+  JSON.stringify(workerTaskTool) === JSON.stringify(fullTaskTool),
+  JSON.stringify(workerTaskTool?.inputSchema?.properties?.action?.enum)
+)
+for (const action of BRANCH_TASK_WRITE) {
+  const args =
+    action === 'create'
+      ? { action, goal: 'selftest-branch-should-be-denied' }
+      : action === 'check'
+        ? { action, taskId: 'selftest-no-such-task', checkIndex: 0, checkDone: true }
+        : action === 'transition'
+          ? { action, taskId: 'selftest-no-such-task', status: 'done' }
+          : { action, taskId: 'selftest-no-such-task', status: 'working' }
+  const r = await callTool('assistant-branch', 'mir_task', args)
+  check(
+    `分支会话 /call mir_task action=${action} 被拒绝`,
+    r.isError === true && String(r.text).includes('未对分支会话开放'),
+    String(r.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(r.text).slice(0, 130)}`)
+}
+for (const [action, args] of [
+  ['list', { action: 'list' }],
+  ['history', { action: 'history' }],
+  ['get', { action: 'get', taskId: 'selftest-no-such-task' }]
+]) {
+  const r = await callTool('assistant-branch', 'mir_task', args)
+  check(
+    `分支会话 /call mir_task action=${action} 通过准入（未被策略拦截）`,
+    !r.isError && !String(r.text).includes('未对分支会话开放') && !String(r.text).includes(POLICY_MARK),
+    String(r.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(r.text).slice(0, 130)}`)
+}
+
+console.log('\n================ 6d. Worker：mir_task 写权限保留（create / update / check / transition） ================')
+const workerCreate = await callTool('worker', 'mir_task', { action: 'create', goal: 'selftest-worker-task', acceptance: 'selftest' })
+check(
+  'Worker /call mir_task action=create 成功（写权限保留）',
+  workerCreate.isError !== true && !String(workerCreate.text).includes('未对分支会话开放'),
+  String(workerCreate.text).slice(0, 200)
+)
+let workerTaskId = ''
+try {
+  workerTaskId = JSON.parse(String(workerCreate.text)).task?.taskId ?? ''
+} catch {
+  workerTaskId = ''
+}
+check('Worker mir_task create 返回 taskId', Boolean(workerTaskId), String(workerCreate.text).slice(0, 200))
+for (const [action, args] of [
+  ['update', { action: 'update', taskId: workerTaskId || 'x', checklist: ['a', 'b'] }],
+  ['check', { action: 'check', taskId: workerTaskId || 'x', checkIndex: 0, checkDone: true }],
+  ['transition', { action: 'transition', taskId: workerTaskId || 'x', status: 'working' }]
+]) {
+  const r = await callTool('worker', 'mir_task', args)
+  check(
+    `Worker /call mir_task action=${action} 未被策略拦截且执行成功`,
+    r.isError !== true && !String(r.text).includes('未对分支会话开放') && !String(r.text).includes(POLICY_MARK),
+    String(r.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(r.text).slice(0, 130)}`)
+}
+
+console.log('\n================ 6g. 非主会话（分支 / Worker）：mir_schedule 只读（间接派发通道收口） ================')
+const SCHEDULE_READONLY = ['list', 'webhook_info']
+const SCHEDULE_WRITE = ['create', 'update', 'delete', 'trigger']
+const fullScheduleTool = fullTools.find((t) => t.name === 'mir_schedule')
+const branchScheduleTool = branchByName.get('mir_schedule')
+const workerScheduleTool = workerByName.get('mir_schedule')
+check('分支会话仍可见 mir_schedule（只读）', Boolean(branchScheduleTool))
+check('Worker 仍可见 mir_schedule（只读）', Boolean(workerScheduleTool))
+for (const [roleLabel, tool] of [
+  ['分支会话', branchScheduleTool],
+  ['Worker 会话', workerScheduleTool]
+]) {
+  check(
+    `${roleLabel} mir_schedule action enum 收窄为 list / webhook_info`,
+    JSON.stringify(tool?.inputSchema?.properties?.action?.enum) === JSON.stringify(SCHEDULE_READONLY),
+    JSON.stringify(tool?.inputSchema?.properties?.action?.enum)
+  )
+  check(
+    `${roleLabel} mir_schedule 描述含「【${roleLabel}可用 action】」说明`,
+    String(tool?.description ?? '').includes(`【${roleLabel}可用 action】`),
+    String(tool?.description ?? '').slice(-160)
+  )
+}
+check(
+  '全量 mir_schedule 保留 6 个 action 且无角色限制说明',
+  JSON.stringify(fullScheduleTool?.inputSchema?.properties?.action?.enum) ===
+    JSON.stringify(['list', 'create', 'update', 'delete', 'trigger', 'webhook_info']) &&
+    !fullScheduleTool.description.includes('【分支会话可用 action】') &&
+    !fullScheduleTool.description.includes('【Worker 会话可用 action】') &&
+    !fullScheduleTool.description.includes('【主会话可用 action】'),
+  JSON.stringify(fullScheduleTool?.inputSchema?.properties?.action?.enum)
+)
+for (const role of ['assistant-branch', 'worker']) {
+  const roleLabel = role === 'assistant-branch' ? '分支会话' : 'Worker 会话'
+  const denyMark = role === 'assistant-branch' ? '未对分支会话开放' : '未对 Worker 会话开放'
+  for (const action of SCHEDULE_WRITE) {
+    const args =
+      action === 'create'
+        ? {
+            action,
+            name: 'selftest-should-be-denied',
+            kind: 'interval',
+            intervalMs: 60000,
+            prompt: 'x',
+            targetAgentId: 'mir-harness',
+            targetCwd: tmpdir()
+          }
+        : action === 'update'
+          ? { action, id: 'selftest-no-such-schedule', prompt: 'x', targetAgentId: 'mir-harness', targetCwd: tmpdir() }
+          : { action, id: 'selftest-no-such-schedule' }
+    const r = await callTool(role, 'mir_schedule', args)
+    check(
+      `${roleLabel} /call mir_schedule action=${action} 被服务端拒绝`,
+      r.isError === true && String(r.text).includes(denyMark),
+      String(r.text).slice(0, 200)
+    )
+    console.log(`      -> ${String(r.text).slice(0, 130)}`)
+  }
+  for (const action of SCHEDULE_READONLY) {
+    const r = await callTool(role, 'mir_schedule', { action })
+    check(
+      `${roleLabel} /call mir_schedule action=${action} 通过准入（未被策略拦截）`,
+      !String(r.text).includes('未对分支会话开放') &&
+        !String(r.text).includes('未对 Worker 会话开放') &&
+        !String(r.text).includes(POLICY_MARK) &&
+        !String(r.text).includes(ROLE_POLICY_MARK),
+      String(r.text).slice(0, 200)
+    )
+    console.log(`      -> ${String(r.text).slice(0, 130)}`)
+  }
+}
+/* 源码级反证：非主会话只读表必须显式声明 mir_schedule 且只放行 list / webhook_info，Worker 准入必须接入 */
+{
+  const nonMainBlock = src.slice(src.indexOf('const NON_MAIN_READONLY_TOOL_ACTIONS'), src.indexOf('/** 混合工具统一用'))
+  check(
+    '源码 NON_MAIN_READONLY_TOOL_ACTIONS 显式包含 mir_schedule 且仅 list / webhook_info',
+    nonMainBlock.includes("'mir_schedule'") && nonMainBlock.includes("new Set(['list', 'webhook_info'])"),
+    nonMainBlock.slice(0, 300)
+  )
+  check(
+    '源码 /call 服务端准入已接入 workerToolDenialReason',
+    src.includes('workerToolDenialReason(toolName, callArgs)'),
+    'workerToolDenialReason 未接入 /call'
+  )
+}
+
+console.log('\n================ 6e. 分支会话 / Worker：只读会话历史工具保留 ================')
+for (const n of ['mir_read_agent', 'mir_history_search', 'mir_history_read', 'mir_acp_history']) {
+  check(`分支会话仍可见 ${n}`, branchNames.includes(n))
+  check(`Worker 仍可见 ${n}`, workerNames.includes(n))
+  const args =
+    n === 'mir_acp_history'
+      ? { query: 'x' }
+      : n === 'mir_history_search'
+        ? { query: 'x', scope: 'all' }
+        : { sessionId: 'selftest-nonexistent-session' }
+  const r = await callTool('assistant-branch', n, args)
+  check(
+    `分支会话 /call ${n} 未被策略拦截（已通过准入）`,
+    !String(r.text).includes(POLICY_MARK) && !String(r.text).includes(ROLE_POLICY_MARK) && !String(r.text).includes('未对分支会话开放'),
+    String(r.text).slice(0, 200)
+  )
+  console.log(`      -> ${String(r.text).slice(0, 130)}`)
+}
+
+console.log('\n================ 6f. 主会话可见集与改动前一致（快照锁死） ================')
+const MAIN_VISIBLE_SNAPSHOT = [
+  'mir_app_info', 'mir_architecture', 'mir_docs', 'mir_updater', 'mir_settings_get', 'mir_get_state',
+  'mir_get_editor_context', 'mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_window', 'mir_notify',
+  'mir_terminal_list', 'mir_agent_monitor', 'mir_list_agents', 'mir_acp_history', 'mir_acp_permissions',
+  'mir_task', 'mir_task_dispatch', 'mir_worktree', 'mir_read_agent', 'mir_history_search',
+  'mir_history_read', 'mir_remember', 'mir_recall', 'mir_forget', 'mir_memory_archive',
+  'mir_memory_compact', 'mir_browser_targets', 'mir_browser_read', 'mir_remote_control', 'mir_schedule'
+]
+check(
+  '主会话可见集与基线快照逐项一致（32 个，主会话白名单行为未被本次收紧影响）',
+  mainNames.length === MAIN_VISIBLE_SNAPSHOT.length &&
+    [...mainNames].sort().join(',') === [...MAIN_VISIBLE_SNAPSHOT].sort().join(','),
+  `实际 ${mainNames.length}: ${[...mainNames].sort().join(', ')}`
+)
 
 console.log('\n================ 7. 无角色（历史宽松行为保持） ================')
 check('无 x-mir-role 时 /tools 返回全量', fullTools.length === declared.length, `实际 ${fullTools.length}`)
