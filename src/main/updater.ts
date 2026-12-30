@@ -1095,6 +1095,25 @@ function downloadRangeViaHttps(
   return promise
 }
 
+/**
+ * 单 range 的字节级进度累加器（**单调不回退**）。
+ * 回退到 https.get 时 onBytes 会从 0 重新回调，这里用 maxSeen 保证只上报增量、不出现负增量；
+ * 并发多个 range 各自持有独立实例，只通过 onDelta 把增量加到共享总量上，互不串味。
+ * 返回的 track 可直接当 downloadRange 的 onBytes 回调，也可在末尾用实际 buf.length 兑底。
+ */
+function createRangeProgressTracker(
+  rangeSize: number,
+  onDelta: (deltaBytes: number) => void
+): (received: number) => void {
+  let maxSeen = 0
+  return (received: number) => {
+    const clamped = Math.max(0, Math.min(received, rangeSize))
+    if (clamped <= maxSeen) return
+    onDelta(clamped - maxSeen)
+    maxSeen = clamped
+  }
+}
+
 // Assemble the new zip using delta: copy unchanged blocks from old zip
 // (at their old offsets, which may differ from new offsets due to shifts),
 // insert downloaded changed blocks.
@@ -1140,18 +1159,16 @@ async function assembleDeltaZip(
 
   const downloadPromises = ranges.map(async (range) => {
     const rangeSize = range.endOffset - range.startOffset
-    let reported = 0
-    const buf = await downloadRange(cdnUrl, range.startOffset, range.endOffset, (received) => {
-      const clamped = Math.max(0, Math.min(received, rangeSize))
-      receivedBytes += clamped - reported
-      reported = clamped
+    // 单调不回退：回退到 https.get 时 onBytes 会从 0 重新回调，用 maxSeen 保证只增不减；
+    // 每个 range 持有独立累加器，只通过共享的 receivedBytes 加增量，并发不串味。
+    const track = createRangeProgressTracker(rangeSize, (delta) => {
+      receivedBytes += delta
       reportDownloadProgress()
     })
-    // 兑底：某些响应没有分块回调时，仍把该 range 的字节计入进度
-    if (reported < rangeSize) {
-      receivedBytes += rangeSize - reported
-      reportDownloadProgress()
-    }
+    const buf = await downloadRange(cdnUrl, range.startOffset, range.endOffset, track)
+    // 兑底：某些响应没有分块回调时，按实际收到的字节数补齐；
+    // 用 buf.length 而不是 rangeSize，避免短响应（服务器返回短于 range 的 200）把进度提前抬到 99%。
+    track(buf.length)
     rangeBuffers.set(range.startBlock, buf)
     return buf.length
   })

@@ -83,7 +83,13 @@ async function runAll() {
 
   // --- 从真实源码抽出网络层 helper ---
   const firstByteConstMatch = updaterSrc.match(/const FIRST_BYTE_TIMEOUT_MS = [^\n]+/)
-  const fnNames = ['redactUrlForLog', 'createFetchSignalGuard', 'withNetFetchFallback', 'createPctReporter']
+  const fnNames = [
+    'redactUrlForLog',
+    'createFetchSignalGuard',
+    'withNetFetchFallback',
+    'createPctReporter',
+    'createRangeProgressTracker'
+  ]
   const extracted = fnNames.map((n) => extractFunctionSource(updaterSrc, n))
   for (let i = 0; i < fnNames.length; i++) {
     assert.ok(extracted[i].length > 0, `failed to extract ${fnNames[i]} from src/main/updater.ts`)
@@ -108,12 +114,14 @@ ${extracted[0]}
 ${extracted[1]}
 ${extracted[2]}
 ${extracted[3]}
+${extracted[4]}
 export {
   logs,
   HttpStatusError,
   withNetFetchFallback,
   createFetchSignalGuard,
   createPctReporter,
+  createRangeProgressTracker,
   redactUrlForLog,
   FIRST_BYTE_TIMEOUT_MS
 }
@@ -133,6 +141,7 @@ export {
     withNetFetchFallback,
     createFetchSignalGuard,
     createPctReporter,
+    createRangeProgressTracker,
     redactUrlForLog,
     FIRST_BYTE_TIMEOUT_MS
   } = mod
@@ -525,6 +534,136 @@ export {
       '10e downloadRange 支持按 chunk 的字节回调（onBytes）',
       downloadRangeBody.includes('onBytes?: (received: number) => void') && downloadRangeBody.includes('onBytes?.(received)'),
       downloadRangeBody.slice(0, 200)
+    )
+
+    check(
+      '10f assembleDeltaZip 用 createRangeProgressTracker 累进度，兑底按实际 buf.length（不再用 rangeSize - reported）',
+      assembleBody.includes('createRangeProgressTracker(') &&
+        assembleBody.includes('track(buf.length)') &&
+        !assembleBody.includes('rangeSize - reported') &&
+        !assembleBody.includes('let reported'),
+      assembleBody.slice(assembleBody.indexOf('downloadPromises'), assembleBody.indexOf('await Promise.all'))
+    )
+  }
+
+  // --- 11. delta 字节进度：回退后不回退 + 兑底按实际长度 ---
+  {
+    // 11a：net.fetch 已回调 3000 字节后因总超时 abort，https.get 从 0 重新回调
+    const deltas = []
+    let total = 0
+    const track = createRangeProgressTracker(4000, (d) => {
+      deltas.push(d)
+      total += d
+    })
+    const timeline = [3000, 1000, 2000, 3500, 4000, 4000, 5000]
+    const totalsAfterEach = []
+    for (const received of timeline) {
+      track(received)
+      totalsAfterEach.push(total)
+    }
+    const monotonic = totalsAfterEach.every((v, i) => i === 0 || v >= totalsAfterEach[i - 1])
+    check(
+      '11a 回退到 https.get 后从 0 重新回调时进度不回退（无负增量、单调不降）',
+      monotonic &&
+        deltas.every((d) => d > 0) &&
+        JSON.stringify(deltas) === JSON.stringify([3000, 500, 500]) &&
+        total === 4000 &&
+        JSON.stringify(totalsAfterEach) === JSON.stringify([3000, 3000, 3000, 3500, 4000, 4000, 4000]),
+      JSON.stringify({ deltas, totalsAfterEach })
+    )
+
+    // 11b：服务器返回短于 range 的响应（200 短包）→ 兑底只计实际 buf.length，不提前抬到 99%
+    const shortDeltas = []
+    const shortTrack = createRangeProgressTracker(4000, (d) => shortDeltas.push(d))
+    shortTrack(1000) // 只收到 1000 字节，之后再无回调
+    shortTrack(1000) // 兑底 track(buf.length) —— buf 就是 1000 字节
+    check(
+      '11b 短响应兑底按实际 buf.length 计进度（不把进度提前抬到 99%）',
+      shortDeltas.length === 1 && shortDeltas[0] === 1000,
+      JSON.stringify(shortDeltas)
+    )
+
+    // 11c：并发多个 range 各自独立，只累加增量，不串味
+    let shared = 0
+    const perRange = []
+    const t1 = createRangeProgressTracker(2000, (d) => {
+      shared += d
+      perRange.push(['r1', d])
+    })
+    const t2 = createRangeProgressTracker(1000, (d) => {
+      shared += d
+      perRange.push(['r2', d])
+    })
+    t1(1500)
+    t2(600)
+    t1(1000) // r1 回退重启（https 从 0 回调）—— 不应扣减共享总量
+    t2(1000)
+    t1(2000)
+    check(
+      '11c 并发多 range 各自独立累加，回退不扣减共享总量（不串味）',
+      shared === 3000 &&
+        JSON.stringify(perRange) === JSON.stringify([['r1', 1500], ['r2', 600], ['r2', 400], ['r1', 500]]),
+      JSON.stringify({ shared, perRange })
+    )
+  }
+
+  // --- 12. 顶栏应用菜单文案：progress 为空不渲染 0% ---
+  {
+    const menuOut = path.join(work, 'appMenuTemplate.cjs')
+    execFileSync(
+      path.join(root, 'node_modules/.bin/esbuild'),
+      [
+        path.join(root, 'src/main/appMenuTemplate.ts'),
+        '--bundle',
+        '--platform=node',
+        '--format=cjs',
+        `--outfile=${menuOut}`
+      ],
+      { cwd: root, stdio: 'pipe' }
+    )
+    const { formatUpdaterMenuState } = require(menuOut)
+    const zhConnecting = formatUpdaterMenuState({ status: 'downloading', version: '0.3.173' }, '0.3.172', 'zh-CN')
+    const enConnecting = formatUpdaterMenuState({ status: 'downloading', version: '0.3.173' }, '0.3.172', 'en')
+    const zhAvailable = formatUpdaterMenuState({ status: 'available', version: '0.3.173' }, '0.3.172', 'zh-CN')
+    const zhPct = formatUpdaterMenuState({ status: 'downloading', version: '0.3.173', progress: 42 }, '0.3.172', 'zh-CN')
+    const enPct = formatUpdaterMenuState({ status: 'downloading', version: '0.3.173', progress: 42.6 }, '0.3.172', 'en')
+    const zhExtracting = formatUpdaterMenuState({ status: 'extracting', version: '0.3.173' }, '0.3.172', 'zh-CN')
+    const zhIdle = formatUpdaterMenuState(null, '0.3.90', 'zh-CN')
+    const enIdle = formatUpdaterMenuState(null, '0.3.90', 'en')
+    check(
+      '12a progress 为空时顶栏菜单显示连接中文案（中英对齐），不出现 0%',
+      zhConnecting.label === '正在连接更新服务器… v0.3.173' &&
+        enConnecting.label === 'Connecting to update server… v0.3.173' &&
+        zhAvailable.label === '正在连接更新服务器… v0.3.173' &&
+        zhConnecting.enabled === false &&
+        !zhConnecting.label.includes('0%') &&
+        !enConnecting.label.includes('0%'),
+      JSON.stringify({ zhConnecting, enConnecting, zhAvailable })
+    )
+    check(
+      '12b 有 progress 时保持原文案（四舍五入百分比）；extracting / idle 不回归',
+      zhPct.label === '正在下载 v0.3.173… 42%' &&
+        enPct.label === 'Downloading v0.3.173… 43%' &&
+        zhExtracting.label === '正在解压 v0.3.173…' &&
+        zhIdle.label === '检查更新… (v0.3.90) ✓' &&
+        enIdle.label === 'Check for Updates… (v0.3.90) ✓',
+      JSON.stringify({ zhPct, enPct, zhExtracting, zhIdle, enIdle })
+    )
+  }
+
+  // --- 13. 自测脚本已注册进 package.json（含 selftest 链）---
+  {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+    check(
+      '13  scripts 里注册了 updater-net-fallback:selftest，且已插入 selftest 链（紧邻 updater:selftest）',
+      pkg.scripts?.['updater-net-fallback:selftest'] === 'node scripts/updater-net-fallback-selftest.mjs' &&
+        pkg.scripts?.selftest?.includes(
+          'npm run --silent updater:selftest && npm run --silent updater-net-fallback:selftest'
+        ),
+      JSON.stringify({
+        script: pkg.scripts?.['updater-net-fallback:selftest'],
+        inChain: pkg.scripts?.selftest?.includes('updater-net-fallback:selftest')
+      })
     )
   }
 
