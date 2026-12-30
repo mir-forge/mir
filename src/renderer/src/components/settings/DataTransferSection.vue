@@ -765,7 +765,7 @@ async function runApply() {
       return
     }
     await refreshSnapshots()
-    await reloadSettings()
+    await reloadSettings(appliedDomainsOf(out))
   } catch (error) {
     applyFailure.value = t('settingsV2.system.dt.import.applyFailed', { error: errorMessage(error) })
   } finally {
@@ -778,6 +778,8 @@ async function runRollback(snapshotId: string) {
   rollingBackId.value = snapshotId
   rollbackNotice.value = ''
   rollbackFailure.value = ''
+  // 先取本次快照涉及的域（刷新列表 / 回滚标记后快照条目可能变化）
+  const affectedDomains = snapshotAffectedDomains(snapshotId)
   try {
     const res = await dataTransferApi().rollback({ snapshotId })
     if (!res.ok) {
@@ -791,7 +793,7 @@ async function runRollback(snapshotId: string) {
     if (applySnapshotId.value === snapshotId) applyRolledBack.value = true
     confirmingSnapshotId.value = null
     await refreshSnapshots()
-    await reloadSettings()
+    await reloadSettings(affectedDomains)
   } catch (error) {
     rollbackFailure.value = t('settingsV2.system.dt.snapshots.failed', {
       error: errorMessage(error)
@@ -812,22 +814,40 @@ async function refreshSnapshots() {
 }
 
 /**
+/** 本次导入实际生效（status=applied）的数据域 */
+function appliedDomainsOf(out: ApplyResultView): string[] {
+  return out.domains.filter((d) => d.status === 'applied').map((d) => d.domain)
+}
+
+/** 某份快照回滚会涉及的数据域：优先取 source.domains，缺省时从 storeKeys 反推 */
+function snapshotAffectedDomains(snapshotId: string): string[] {
+  const snap = snapshotsAll.value.find((s) => s.id === snapshotId)
+  if (!snap) return []
+  const domainSet = new Set<string>(Array.isArray(snap.source?.domains) ? snap.source!.domains! : [])
+  const keys = new Set((snap.storeKeys ?? []).map((k) => k.key))
+  // browser 域的持久化键（bookmarks / browserHistory / browserProjects）
+  if (keys.has('bookmarks') || keys.has('browserHistory') || keys.has('browserProjects')) {
+    domainSet.add('browser')
+  }
+  return Array.from(domainSet)
+}
+
+/**
  * 导入 / 回滚后同步刷新渲染层状态：
  * - settings（主题、语言、代理…）
  * - projects（无 loaded 守卫，直接 load 重读）
- * - browser / bookmarks / browserHistory：走 reload()（清 loaded 守卫重读；
- *   browser 的 reload 只读不 persist，避免无 browser 域变更时补写 store 键）
+ * - browser / bookmarks / browserHistory：仅当本次导入/回滚**确实涉及 browser 域**时
+ *   才走 reload()（三者同属 browser 域）；避免只导入 notes 等无关域时也重建浏览器项目、
+ *   卸载用户正在使用的 <webview>。browser 的 reload 只读不 persist，避免补写 store 键
  * - remote.config（remoteStore 只在启动时取一次快照，这里直接补一次 remoteGetState）
  * 其余运行态域（workspace / plugins 等）在注册表里标了 requiresRestart，UI 会提示重启。
  */
-async function reloadSettings() {
-  const tasks: Array<Promise<unknown>> = [
-    settingsStore.load(),
-    projectStore.load(),
-    browserStore.reload(),
-    bookmarkStore.reload(),
-    browserHistoryStore.reload()
-  ]
+async function reloadSettings(affectedDomains: string[] = []) {
+  const affected = new Set(affectedDomains)
+  const tasks: Array<Promise<unknown>> = [settingsStore.load(), projectStore.load()]
+  if (affected.has('browser')) {
+    tasks.push(browserStore.reload(), bookmarkStore.reload(), browserHistoryStore.reload())
+  }
   await Promise.allSettled(tasks)
   try {
     const nextLocale = settingsStore.settings.language

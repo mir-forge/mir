@@ -133,9 +133,10 @@ export const useBrowserStore = defineStore('browser', () => {
    * 反而把 browserProjects / browserActiveProjectId / browserTabs 等键补写进 store。
    */
   async function reload() {
-    projects.value = []
-    activeProjectId.value = null
-    active.value = false
+    // 先把所有 store 值读完并组装到局部变量，全程不动响应式状态；
+    // 末尾一次性同步赋值。否则先清空 projects 会让 BrowserPanel 在等待 IPC 的
+    // 中间态里卸载全部 <webview>（重挂后只剩标签初始 URL，页面状态丢失），
+    // 违反「禁止卸载/销毁 webview」约定。
     // Legacy single-browser-panel persistence -> migrate into the pinned project.
     const storedTabs = await window.electronAPI.storeGet('browserTabs')
     const legacyTabs = Array.isArray(storedTabs) ? (storedTabs as BrowserTabState[]) : []
@@ -143,30 +144,44 @@ export const useBrowserStore = defineStore('browser', () => {
     const legacyActiveTabId = typeof atid === 'string' ? atid : null
 
     const storedProjects = await window.electronAPI.storeGet('browserProjects')
+    let nextProjects: BrowserProject[]
     if (Array.isArray(storedProjects) && storedProjects.length > 0) {
-      projects.value = storedProjects as BrowserProject[]
-      ensurePinned()
+      nextProjects = storedProjects as BrowserProject[]
+      if (!nextProjects.some(p => p.id === PINNED_BROWSER_PROJECT_ID)) {
+        nextProjects.unshift({
+          id: PINNED_BROWSER_PROJECT_ID,
+          name: i18n.global.t('browser.pinnedProject'),
+          tabs: [],
+          activeTabId: null
+        })
+      }
     } else {
-      const pinned = ensurePinned()
-      pinned.tabs = legacyTabs
-      pinned.activeTabId = legacyActiveTabId ?? legacyTabs[0]?.id ?? null
+      nextProjects = [
+        {
+          id: PINNED_BROWSER_PROJECT_ID,
+          name: i18n.global.t('browser.pinnedProject'),
+          tabs: legacyTabs,
+          activeTabId: legacyActiveTabId ?? legacyTabs[0]?.id ?? null
+        }
+      ]
     }
 
     const apid = await window.electronAPI.storeGet('browserActiveProjectId')
-    if (typeof apid === 'string' && projects.value.some(p => p.id === apid)) {
-      activeProjectId.value = apid
+    let nextActiveProjectId: string | null
+    if (typeof apid === 'string' && nextProjects.some(p => p.id === apid)) {
+      nextActiveProjectId = apid
     } else {
       // Legacy boolean flag.
       const act = await window.electronAPI.storeGet('browserPanelActive')
       if (typeof act === 'boolean' && act) {
-        activeProjectId.value = PINNED_BROWSER_PROJECT_ID
+        nextActiveProjectId = PINNED_BROWSER_PROJECT_ID
       } else {
-        activeProjectId.value = null
+        nextActiveProjectId = null
       }
     }
 
     // Make sure every project has at least one tab, and pinned tabs stay grouped first.
-    for (const p of projects.value) {
+    for (const p of nextProjects) {
       // 「不休眠」字段归一：旧数据 / 脏数据（非严格 true）一律当未勾选，不写回脏值
       for (const t of p.tabs) {
         if (t.keepAwake !== undefined && !normalizeKeepAwake(t.keepAwake)) delete t.keepAwake
@@ -184,7 +199,13 @@ export const useBrowserStore = defineStore('browser', () => {
       }
     }
 
-    active.value = activeProjectId.value !== null
+    // 一次性同步赋值：同一 tick 内 projects / activeProjectId / active 一起更新，
+    // 不存在 projects 为空数组的中间态（Vue 渲染前三者已就绪）。
+    projects.value = nextProjects
+    activeProjectId.value = nextActiveProjectId
+    active.value = nextActiveProjectId !== null
+    // tab id 会被复用：清掉上一轮残留的未读计数，避免挂在新标签上。
+    for (const key of Object.keys(tabUnread)) delete tabUnread[key]
   }
 
   async function persist() {

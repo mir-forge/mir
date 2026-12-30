@@ -65,48 +65,56 @@ export const useBrowserHistoryStore = defineStore('browserHistory', () => {
   const lastVisitByTab = new Map<string, { url: string; at: number }>()
   let persistTimer: ReturnType<typeof setTimeout> | null = null
 
+  /** 从 store 读出并去重、裁剪；读完后才一次性赋值，不先清空造成常用站点闪空 */
+  async function readFromStore(): Promise<void> {
+    const stored = await window.electronAPI.storeGet(STORAGE_KEY)
+    let next: BrowserHistoryEntry[] = []
+    if (Array.isArray(stored)) {
+      const dedup = new Map<string, BrowserHistoryEntry>()
+      for (const raw of stored) {
+        if (!raw || typeof raw !== 'object') continue
+        const r = raw as Record<string, unknown>
+        const url = typeof r.url === 'string' ? r.url.trim() : ''
+        if (!isTrackableUrl(url)) continue
+        const visitCount = typeof r.visitCount === 'number' && r.visitCount > 0 ? Math.floor(r.visitCount) : 1
+        const pickedCount = typeof r.pickedCount === 'number' && r.pickedCount >= 0 ? Math.floor(r.pickedCount) : 0
+        const lastVisitedAt = typeof r.lastVisitedAt === 'number' && r.lastVisitedAt > 0 ? r.lastVisitedAt : Date.now()
+        const title = typeof r.title === 'string' && r.title.trim() ? r.title.trim() : extractHostname(url)
+        const favicon = typeof r.favicon === 'string' && r.favicon.trim() ? r.favicon.trim() : undefined
+        const hiddenFromHome = r.hiddenFromHome === true ? true : undefined
+
+        const prev = dedup.get(url)
+        if (prev) {
+          prev.visitCount += visitCount
+          prev.pickedCount += pickedCount
+          if (lastVisitedAt > prev.lastVisitedAt) {
+            prev.lastVisitedAt = lastVisitedAt
+            if (title) prev.title = title
+            if (favicon) prev.favicon = favicon
+          }
+          if (hiddenFromHome) prev.hiddenFromHome = true
+        } else {
+          dedup.set(url, {
+            url,
+            title,
+            favicon,
+            visitCount,
+            pickedCount,
+            lastVisitedAt,
+            ...(hiddenFromHome ? { hiddenFromHome: true } : {})
+          })
+        }
+      }
+      next = trimEntries(Array.from(dedup.values()))
+    }
+    // 判空/去重完成后再一次性赋值，全程没有空数组中间态
+    entries.value = next
+  }
+
   async function load() {
     if (loaded.value) return
     try {
-      const stored = await window.electronAPI.storeGet(STORAGE_KEY)
-      if (Array.isArray(stored)) {
-        const dedup = new Map<string, BrowserHistoryEntry>()
-        for (const raw of stored) {
-          if (!raw || typeof raw !== 'object') continue
-          const r = raw as Record<string, unknown>
-          const url = typeof r.url === 'string' ? r.url.trim() : ''
-          if (!isTrackableUrl(url)) continue
-          const visitCount = typeof r.visitCount === 'number' && r.visitCount > 0 ? Math.floor(r.visitCount) : 1
-          const pickedCount = typeof r.pickedCount === 'number' && r.pickedCount >= 0 ? Math.floor(r.pickedCount) : 0
-          const lastVisitedAt = typeof r.lastVisitedAt === 'number' && r.lastVisitedAt > 0 ? r.lastVisitedAt : Date.now()
-          const title = typeof r.title === 'string' && r.title.trim() ? r.title.trim() : extractHostname(url)
-          const favicon = typeof r.favicon === 'string' && r.favicon.trim() ? r.favicon.trim() : undefined
-          const hiddenFromHome = r.hiddenFromHome === true ? true : undefined
-
-          const prev = dedup.get(url)
-          if (prev) {
-            prev.visitCount += visitCount
-            prev.pickedCount += pickedCount
-            if (lastVisitedAt > prev.lastVisitedAt) {
-              prev.lastVisitedAt = lastVisitedAt
-              if (title) prev.title = title
-              if (favicon) prev.favicon = favicon
-            }
-            if (hiddenFromHome) prev.hiddenFromHome = true
-          } else {
-            dedup.set(url, {
-              url,
-              title,
-              favicon,
-              visitCount,
-              pickedCount,
-              lastVisitedAt,
-              ...(hiddenFromHome ? { hiddenFromHome: true } : {})
-            })
-          }
-        }
-        entries.value = trimEntries(Array.from(dedup.values()))
-      }
+      await readFromStore()
     } finally {
       loaded.value = true
     }
@@ -115,8 +123,11 @@ export const useBrowserHistoryStore = defineStore('browserHistory', () => {
   /** 强制重读（导入 / 回滚后刷新用）：清掉 loaded 守卫，重新从 store 读取 */
   async function reload() {
     loaded.value = false
-    entries.value = []
-    await load()
+    try {
+      await readFromStore()
+    } finally {
+      loaded.value = true
+    }
   }
 
   function trimEntries(list: BrowserHistoryEntry[]): BrowserHistoryEntry[] {

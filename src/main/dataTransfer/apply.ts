@@ -101,7 +101,10 @@ export interface DomainPlan {
 function findFileSource(spec: MirpackDomainSpec, logical: string): MirpackFileSource | null {
   for (const source of spec.files) {
     const prefix = `${source.root}/${source.path}`
-    if (logical === prefix || logical.startsWith(`${prefix}/`)) return source
+    if (logical === prefix) return source
+    // 与 mirpack.ts 的 isLogicalAllowedForDomain 对齐：非 recursive 条目是精确文件，
+    // 不允许把 `assistant-memory.md/sub` 之类的子路径归到它名下。
+    if (source.recursive === true && logical.startsWith(`${prefix}/`)) return source
   }
   return null
 }
