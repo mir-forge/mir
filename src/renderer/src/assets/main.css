@@ -274,7 +274,7 @@ button {
 }
 button:disabled { opacity: 0.45; cursor: default; }
 button:not(:disabled):hover { background: var(--bg-hover); }
-button:not(:disabled):active { translate: 0 0.5px; }
+button:not(:disabled):active { transform: translateY(0.5px); }
 
 input, textarea, select {
   background: var(--bg-tertiary);

@@ -51,6 +51,12 @@ export interface AutoScrollState {
   userIntentUntil: number
   /** 最近一次（非程序化）scroll 事件测得的距底部距离（px），用于未读清零口径 */
   distanceToBottom: number
+  /**
+   * 最近一次程序化写入后的 `scrollTop` 实际值（缺失为 null = 未知）。
+   * 程序化窗口内只有「当前 scrollTop 比它更小」才说明是用户真的往上滚了；
+   * 内容增长导致的 distance 变大但 scrollTop 未变不得判脱离。
+   */
+  writtenTop: number | null
 }
 
 export type AutoScrollEvent =
@@ -63,11 +69,11 @@ export type AutoScrollEvent =
   /** 用户松手 / 手势被取消（pointerup / pointercancel）：立即结束用户意图窗口 */
   | { type: 'userIntentEnd'; now: number }
   /** 列表 scroll 事件（程序化窗口内的会被忽略） */
-  | { type: 'scroll'; now: number; distance: number }
+  | { type: 'scroll'; now: number; distance: number; scrollTop?: number }
   /** 内容可能增长（流式 chunk / 平滑展开 / loading 结束 / 视图恢复可见）：决定要不要滚 */
   | { type: 'contentGrow'; now: number; expandingHistory?: boolean }
   /** 即将写入 scrollTop：置程序化窗口（toBottom=true 时顺带把距底距离归零） */
-  | { type: 'programmaticWrite'; now: number; toBottom?: boolean }
+  | { type: 'programmaticWrite'; now: number; toBottom?: boolean; scrollTop?: number }
   /** 用户自己发送了新消息：重新吸附并滚一次 */
   | { type: 'sendOwnMessage'; now: number }
   /** 切换会话 / 首次挂载：重新吸附并滚一次 */
@@ -89,7 +95,8 @@ export function createAutoScrollState(): AutoScrollState {
     showJump: false,
     programmaticUntil: 0,
     userIntentUntil: 0,
-    distanceToBottom: 0
+    distanceToBottom: 0,
+    writtenTop: null
   }
 }
 
@@ -147,7 +154,8 @@ function resetFollow(state: AutoScrollState): AutoScrollState {
     autoFollow: true,
     showJump: false,
     userIntentUntil: 0,
-    distanceToBottom: 0
+    distanceToBottom: 0,
+    writtenTop: null
   }
 }
 
@@ -181,11 +189,16 @@ export function reduceAutoScroll(
 
     case 'scroll': {
       // 程序化写入自触发的 scroll（distance≈0）：绝不修改 autoFollow / showJump（修掉自锁）。
-      // 但若程序化窗口内收到明显远离底部（> REATTACH_PX）的 scroll 且当前仍在跟随，
-      // 说明用户用滚动条拖动 / 键盘上滚（无 wheel/touch 意图事件）把视图拉走了，
-      // 允许转为脱离——否则流式续期窗口常开时用户永远拉不回来。
+      // 程序化窗口内可能紧接着有流式内容增长（scrollTop 未变但 distance 变大），
+      // 所以不能用 distance 判脱离：只有 scrollTop 相对程序化写入值**真的上移变小**
+      // 才说明用户用滚动条拖动 / 键盘上滚（无 wheel/touch 意图事件）把视图拉走了。
       if (isProgrammaticScroll(state, event.now)) {
-        if (state.autoFollow && event.distance > REATTACH_PX) {
+        if (
+          state.autoFollow &&
+          typeof event.scrollTop === 'number' &&
+          typeof state.writtenTop === 'number' &&
+          event.scrollTop < state.writtenTop - 1
+        ) {
           return {
             state: {
               ...state,
@@ -228,7 +241,8 @@ export function reduceAutoScroll(
         state: {
           ...state,
           programmaticUntil: event.now + PROGRAMMATIC_WINDOW_MS,
-          distanceToBottom: event.toBottom === true ? 0 : state.distanceToBottom
+          distanceToBottom: event.toBottom === true ? 0 : state.distanceToBottom,
+          writtenTop: typeof event.scrollTop === 'number' ? event.scrollTop : null
         },
         action: 'none'
       }
