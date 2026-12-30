@@ -183,7 +183,8 @@ import { decideWebTabDisposition, setWebTabReclaimer } from './webTabReclaim'
  * 这是结构性回归风险，而不是一次性配置疏漏。白名单制把默认值反过来：新增工具忘记分类，
  * 只会让主会话「少一个能力」，绝不会「多泄漏一个能力」；必须显式登记才会放行。
  *
- * 只作用于 assistant-main；分支 / Worker 会话仍按 WORKER_DISALLOWED_TOOLS 过滤，能力完全不变。
+ * 只作用于 assistant-main；分支 / Worker 会话按 WORKER_DISALLOWED_TOOLS 过滤（派发 / 派生类工具
+ * 对两者一并禁用），分支会话对 mir_task 只保留只读 action（见 BRANCH_READONLY_TOOL_ACTIONS）。
  */
 const MAIN_ALLOWED_TOOLS = new Set([
   // 只读自省 / 环境感知
@@ -310,9 +311,30 @@ const MAIN_REVIEWED_DENIED_TOOLS = new Set([
   'mir_userscripts'
 ])
 
+/**
+ * 分支会话（assistant-branch）与 Worker 会话统一禁用的工具（仅主会话可用的编排 / 派发能力）。
+ *
+ * 为什么连分支会话也禁派发：分支会话是 Mirai 的「分身」，曾实测用 mir_ask_agent 又派生新会话
+ * 写文档（套娃分派、失控且难以回收）。分派 / 派生类能力必须唯一收口在主会话。
+ * 可见性过滤（toolsForRole）与 /call 服务端准入（branchToolDenialReason）双保险，两者共用本集合。
+ */
 const WORKER_DISALLOWED_TOOLS = new Set([
   'mir_task_dispatch',
-  'mir_worktree'
+  'mir_worktree',
+  // 直接拉起 / 同步驱动子 Agent（派生子会话）——分支 / Worker 一律不得再派生
+  'mir_spawn_agent',
+  'mir_ask_agent'
+])
+
+/**
+ * 分支会话（assistant-branch）的 action 级只读白名单：工具本身仍可见，但只放行列出的 action。
+ *
+ * 分支会话不得再往任务账本写数据（create / update / check / transition / cascade_cancel 一律拒绝，
+ * 防止分身自行造 requirement 或改任务状态）；Worker 不受此表约束（Worker 需要更新自己任务的状态与
+ * checklist），主会话走 MAIN_ALLOWED_TOOL_ACTIONS / MAIN_ALLOWED_TOOLS。
+ */
+const BRANCH_READONLY_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
+  ['mir_task', new Set(['list', 'get', 'history'])]
 ])
 
 /** 混合工具统一用 `action` 字段区分子操作 */
@@ -320,6 +342,10 @@ const ACTION_ARG_KEY = 'action'
 
 function mainAllowedActions(toolName: string): ReadonlySet<string> | undefined {
   return MAIN_ALLOWED_TOOL_ACTIONS.get(toolName)
+}
+
+function branchAllowedActions(toolName: string): ReadonlySet<string> | undefined {
+  return BRANCH_READONLY_TOOL_ACTIONS.get(toolName)
 }
 
 /** 主会话是否能看到该工具（工具级可见性，不含 action 细粒度） */
@@ -340,6 +366,26 @@ function mainToolDenialReason(toolName: string, args: Record<string, unknown>): 
     const action = strArg(args, ACTION_ARG_KEY)
     if (!allowedActions.has(action)) {
       return `工具 ${toolName} 的 action="${action || '(空)'}" 未对 Mirai 主会话开放（主会话仅允许：${[...allowedActions].join(' / ')}）。如需该操作，请转呈用户确认或派发给分支 Worker 会话。`
+    }
+  }
+  return null
+}
+
+/**
+ * 分支会话（assistant-branch）工具调用准入判定（/call 服务端强校验用）。
+ * 返回 null 表示允许；否则返回可读拒绝原因。
+ * - 派发 / 派生类工具（WORKER_DISALLOWED_TOOLS）一律拒绝；
+ * - mir_task 等混合工具按 BRANCH_READONLY_TOOL_ACTIONS 只放行只读 action。
+ */
+function branchToolDenialReason(toolName: string, args: Record<string, unknown>): string | null {
+  if (WORKER_DISALLOWED_TOOLS.has(toolName)) {
+    return `工具 ${toolName} 仅限 Mirai 主会话编排使用，当前分支/Worker 会话不可调用。`
+  }
+  const allowedActions = branchAllowedActions(toolName)
+  if (allowedActions) {
+    const action = strArg(args, ACTION_ARG_KEY)
+    if (!allowedActions.has(action)) {
+      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对分支会话开放（分支会话仅允许只读：${[...allowedActions].join(' / ')}）。需要创建或修改任务请交由 Mirai 主会话处理。`
     }
   }
   return null
@@ -380,10 +426,13 @@ function applyMainArgOverrides(toolName: string, args: Record<string, unknown>):
   return overrides ? { ...args, ...overrides } : args
 }
 
-/** 收窄混合工具下发给主会话的 inputSchema：被禁用的 action 对模型不可见 */
-function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
-  const allowedActions = mainAllowedActions(tool.name)
-  if (!allowedActions) return tool
+/** 收窄混合工具下发的 inputSchema：被禁用的 action 对模型不可见（主会话 / 分支会话共用） */
+function narrowActionDescriptor(
+  tool: ToolDescriptor,
+  allowedActions: ReadonlySet<string>,
+  roleLabel: string,
+  overrideNote = ''
+): ToolDescriptor {
   const schema = tool.inputSchema
   const properties = (schema.properties && typeof schema.properties === 'object' ? schema.properties : {}) as Record<
     string,
@@ -400,15 +449,9 @@ function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
           : {})
       }
     : undefined
-  const overrides = MAIN_ARG_OVERRIDES.get(tool.name)
-  const overrideNote = overrides
-    ? `\n【主会话参数收口】${Object.keys(overrides)
-        .map((key) => `${key}=${JSON.stringify(overrides[key])}（强制，忽略传入值）`)
-        .join('；')}`
-    : ''
   return {
     ...tool,
-    description: `${tool.description}\n\n【主会话可用 action】仅 ${[...allowedActions].join(' / ')}；其余 action 已被安全策略禁用。${overrideNote}`,
+    description: `${tool.description}\n\n【${roleLabel}可用 action】仅 ${[...allowedActions].join(' / ')}；其余 action 已被安全策略禁用。${overrideNote}`,
     inputSchema: {
       ...schema,
       properties: {
@@ -419,11 +462,36 @@ function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
   }
 }
 
+/** 收窄混合工具下发给主会话的 inputSchema：被禁用的 action 对模型不可见 */
+function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
+  const allowedActions = mainAllowedActions(tool.name)
+  if (!allowedActions) return tool
+  const overrides = MAIN_ARG_OVERRIDES.get(tool.name)
+  const overrideNote = overrides
+    ? `\n【主会话参数收口】${Object.keys(overrides)
+        .map((key) => `${key}=${JSON.stringify(overrides[key])}（强制，忽略传入值）`)
+        .join('；')}`
+    : ''
+  return narrowActionDescriptor(tool, allowedActions, '主会话', overrideNote)
+}
+
+/** 收窄混合工具下发给分支会话的 inputSchema：写 action 对模型不可见（Worker 不经过这里） */
+function narrowDescriptorForBranch(tool: ToolDescriptor): ToolDescriptor {
+  const allowedActions = branchAllowedActions(tool.name)
+  if (!allowedActions) return tool
+  return narrowActionDescriptor(tool, allowedActions, '分支会话')
+}
+
 function toolsForRole(role: string): ToolDescriptor[] {
   if (role === 'assistant-main') {
     return allTools().filter((t) => isMainVisibleTool(t.name)).map((t) => narrowDescriptorForMain(t))
   }
-  if (role === 'assistant-branch' || role === 'worker') {
+  if (role === 'assistant-branch') {
+    return allTools()
+      .filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
+      .map((t) => narrowDescriptorForBranch(t))
+  }
+  if (role === 'worker') {
     return allTools().filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
   }
   return allTools()
@@ -445,9 +513,11 @@ export function auditMainToolClassification(): {
   const unclassified = allTools().map((t) => t.name).filter(
     (name) => !classified.has(name) && !MAIN_REVIEWED_DENIED_TOOLS.has(name)
   )
-  const staleTools = [...classified, ...MAIN_REVIEWED_DENIED_TOOLS].filter((name) => !registered.has(name))
+  const staleTools = [...classified, ...MAIN_REVIEWED_DENIED_TOOLS, ...WORKER_DISALLOWED_TOOLS].filter(
+    (name) => !registered.has(name)
+  )
   const unknownActions: string[] = []
-  for (const [toolName, actions] of MAIN_ALLOWED_TOOL_ACTIONS) {
+  for (const [toolName, actions] of [...MAIN_ALLOWED_TOOL_ACTIONS, ...BRANCH_READONLY_TOOL_ACTIONS]) {
     const tool = allTools().find((t) => t.name === toolName)
     if (!tool) continue
     const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>
@@ -3678,20 +3748,17 @@ export async function ensureAssistantBridge(): Promise<void> {
           // 服务端二次强校验：不管模型是幻觉出未注册的工具名，还是绕过 /tools 清单直接打 /call，
           // 一律以白名单为准（默认拒绝）。callerRole 为空时保持历史宽松行为。
           if (callerRole) {
-            const mainDenial = callerRole === 'assistant-main' ? mainToolDenialReason(toolName, callArgs) : null
-            const workerDenied =
-              callerRole !== 'assistant-main' && WORKER_DISALLOWED_TOOLS.has(toolName)
-            if (mainDenial || workerDenied) {
+            const denial =
+              callerRole === 'assistant-main'
+                ? mainToolDenialReason(toolName, callArgs)
+                : callerRole === 'assistant-branch'
+                  ? branchToolDenialReason(toolName, callArgs)
+                  : WORKER_DISALLOWED_TOOLS.has(toolName)
+                    ? `工具 ${toolName} 仅限 Mirai 主会话编排使用，当前分支/Worker 会话不可调用。`
+                    : null
+            if (denial) {
               res.writeHead(200, { 'content-type': 'application/json' })
-              res.end(
-                JSON.stringify({
-                  ok: true,
-                  data: errText(
-                    mainDenial ??
-                      `工具 ${toolName} 仅限 Mirai 主会话编排使用，当前分支/Worker 会话不可调用。`
-                  )
-                })
-              )
+              res.end(JSON.stringify({ ok: true, data: errText(denial) }))
               return
             }
           }
