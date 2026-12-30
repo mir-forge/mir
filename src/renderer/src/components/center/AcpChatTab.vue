@@ -466,9 +466,12 @@ function dispatchScroll(event: AutoScrollEvent): 'none' | 'scroll' {
   return action
 }
 
-/** 即将写 scrollTop：先置程序化窗口，随后自触发的 scroll 事件不会改动跟随状态 */
-function markProgrammaticWrite(toBottom: boolean): void {
-  dispatchScroll({ type: 'programmaticWrite', now: nowMs(), toBottom })
+/**
+ * 即将写 scrollTop：先置程序化窗口，随后自触发的 scroll 事件不会改动跟随状态。
+ * 传入写入后的实际 scrollTop（`writtenTop`），供窗口内判断「用户是否真的往上滚」。
+ */
+function markProgrammaticWrite(toBottom: boolean, scrollTop?: number): void {
+  dispatchScroll({ type: 'programmaticWrite', now: nowMs(), toBottom, scrollTop })
 }
 const visibleBlockCount = ref(HISTORY_WINDOW_STEP)
 const creating = ref(false)
@@ -1575,16 +1578,16 @@ function scrollToBottom(withRafFallback = false): void {
   void nextTick(() => {
     const el = listEl.value
     if (!el || !scrollState.value.autoFollow) return
-    markProgrammaticWrite(true)
     el.scrollTop = el.scrollHeight
+    markProgrammaticWrite(true, el.scrollTop)
     if (!withRafFallback) return
     if (scrollBottomFrame !== 0) cancelAnimationFrame(scrollBottomFrame)
     scrollBottomFrame = requestAnimationFrame(() => {
       scrollBottomFrame = 0
       const current = listEl.value
       if (!current || !scrollState.value.autoFollow) return
-      markProgrammaticWrite(true)
       current.scrollTop = current.scrollHeight
+      markProgrammaticWrite(true, current.scrollTop)
     })
   })
 }
@@ -1603,7 +1606,7 @@ function onScroll(): void {
   if (!el) return
   const distance = el.scrollHeight - el.scrollTop - el.clientHeight
   // 程序化写入自触发的 scroll 在 reducer 里被直接忽略（不改 autoFollow / showJump）
-  dispatchScroll({ type: 'scroll', now: nowMs(), distance })
+  dispatchScroll({ type: 'scroll', now: nowMs(), distance, scrollTop: el.scrollTop })
 }
 
 function jumpToLatest(): void {
@@ -2455,9 +2458,11 @@ async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<
 
 .chat-jump {
   position: absolute;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: var(--space-3);
-  transform: translateX(-50%);
+  margin-inline: auto;
+  width: fit-content;
   display: inline-flex;
   align-items: center;
   gap: 5px;

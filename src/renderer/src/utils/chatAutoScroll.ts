@@ -51,6 +51,12 @@ export interface AutoScrollState {
   userIntentUntil: number
   /** 最近一次（非程序化）scroll 事件测得的距底部距离（px），用于未读清零口径 */
   distanceToBottom: number
+  /**
+   * 最近一次程序化写入后的 `scrollTop` 实际值（缺失为 null = 未知）。
+   * 程序化窗口内只有「当前 scrollTop 比它更小」才说明是用户真的往上滚了；
+   * 内容增长导致的 distance 变大但 scrollTop 未变不得判脱离。
+   */
+  writtenTop: number | null
 }
 
 export type AutoScrollEvent =
@@ -63,11 +69,11 @@ export type AutoScrollEvent =
   /** 用户松手 / 手势被取消（pointerup / pointercancel）：立即结束用户意图窗口 */
   | { type: 'userIntentEnd'; now: number }
   /** 列表 scroll 事件（程序化窗口内的会被忽略） */
-  | { type: 'scroll'; now: number; distance: number }
+  | { type: 'scroll'; now: number; distance: number; scrollTop?: number }
   /** 内容可能增长（流式 chunk / 平滑展开 / loading 结束 / 视图恢复可见）：决定要不要滚 */
   | { type: 'contentGrow'; now: number; expandingHistory?: boolean }
   /** 即将写入 scrollTop：置程序化窗口（toBottom=true 时顺带把距底距离归零） */
-  | { type: 'programmaticWrite'; now: number; toBottom?: boolean }
+  | { type: 'programmaticWrite'; now: number; toBottom?: boolean; scrollTop?: number }
   /** 用户自己发送了新消息：重新吸附并滚一次 */
   | { type: 'sendOwnMessage'; now: number }
   /** 切换会话 / 首次挂载：重新吸附并滚一次 */
@@ -89,7 +95,8 @@ export function createAutoScrollState(): AutoScrollState {
     showJump: false,
     programmaticUntil: 0,
     userIntentUntil: 0,
-    distanceToBottom: 0
+    distanceToBottom: 0,
+    writtenTop: null
   }
 }
 
@@ -147,7 +154,8 @@ function resetFollow(state: AutoScrollState): AutoScrollState {
     autoFollow: true,
     showJump: false,
     userIntentUntil: 0,
-    distanceToBottom: 0
+    distanceToBottom: 0,
+    writtenTop: null
   }
 }
 
@@ -180,18 +188,39 @@ export function reduceAutoScroll(
     }
 
     case 'scroll': {
-      // 程序化写入自触发的 scroll：绝不修改 autoFollow / showJump（修掉自锁）。
-      // 但仍记下真实距底距离——用户滚轮后的 scroll 事件若正好落在窗口内，未读清零的
-      // 「在看底部」口径（isStickToBottom）也要能正确判定为「已经滚走」。
+      // 程序化写入自触发的 scroll（distance≈0）：绝不修改 autoFollow / showJump（修掉自锁）。
+      // 程序化窗口内可能紧接着有流式内容增长（scrollTop 未变但 distance 变大），
+      // 所以不能用 distance 判脱离：只有 scrollTop 相对程序化写入值**真的上移变小**
+      // 才说明用户用滚动条拖动 / 键盘上滚（无 wheel/touch 意图事件）把视图拉走了。
       if (isProgrammaticScroll(state, event.now)) {
+        if (
+          state.autoFollow &&
+          typeof event.scrollTop === 'number' &&
+          typeof state.writtenTop === 'number' &&
+          event.scrollTop < state.writtenTop - 1
+        ) {
+          return {
+            state: {
+              ...state,
+              autoFollow: false,
+              showJump: true,
+              distanceToBottom: event.distance
+            },
+            action: 'none'
+          }
+        }
+        // 仍记下真实距底距离——用户滚轮后的 scroll 事件若正好落在窗口内，未读清零的
+        // 「在看底部」口径（isStickToBottom）也要能正确判定为「已经滚走」。
         if (state.distanceToBottom === event.distance) return { state, action: 'none' }
         return { state: { ...state, distanceToBottom: event.distance }, action: 'none' }
       }
       const near = event.distance <= REATTACH_PX
-      // 重新吸附必须同时满足「够近」且「没有继续远离底部」：
-      // 否则用户刚上滚 10px（wheel 已脱离）时这条 scroll 事件又会把它吸附回来。
+      // 重新吸附必须同时满足「够近」且「没有继续远离底部」或「本来就在跟随」：
+      // 否则用户刚上滚 10px（wheel 已脱离）时这条 scroll 事件又会把它吸附回来；
+      // 而本来就在跟随（autoFollow=true）时，内容又长了几 px / HiDPI 小数像素造成的
+      // distance>0 不该把跟随打断（「跳到最新」后被立刻判脱离的回归）。
       const towardBottom = event.distance <= state.distanceToBottom
-      const reattach = near && towardBottom
+      const reattach = near && (towardBottom || state.autoFollow)
       const next: AutoScrollState = {
         ...state,
         distanceToBottom: event.distance,
@@ -212,7 +241,8 @@ export function reduceAutoScroll(
         state: {
           ...state,
           programmaticUntil: event.now + PROGRAMMATIC_WINDOW_MS,
-          distanceToBottom: event.toBottom === true ? 0 : state.distanceToBottom
+          distanceToBottom: event.toBottom === true ? 0 : state.distanceToBottom,
+          writtenTop: typeof event.scrollTop === 'number' ? event.scrollTop : null
         },
         action: 'none'
       }

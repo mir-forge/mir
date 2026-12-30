@@ -209,6 +209,42 @@ function main() {
     assert.equal(state.showJump, true)
     assert.equal(state.distanceToBottom, 400)
   })
+  check('clickJumpLatest 后窗口外 scroll(distance=6) 不得把跟随打断（按钮不再又冒出来）', () => {
+    const { state } = run([
+      { type: 'clickJumpLatest', now: 1000 },
+      { type: 'programmaticWrite', now: 1000, toBottom: true },
+      { type: 'scroll', now: 1000 + PROGRAMMATIC_WINDOW_MS + 1, distance: 6 }
+    ])
+    assert.equal(state.autoFollow, true, '本来就在跟随，距底 6px 的小偏差不能判脱离')
+    assert.equal(state.showJump, false, '回到底部按钮不该又冒出来')
+  })
+  check('程序化窗口内 scrollTop 真的变小（用户拖动/键盘上滚）→ 转为脱离', () => {
+    const { state } = run([
+      { type: 'programmaticWrite', now: 1000, toBottom: true, scrollTop: 1000 },
+      { type: 'scroll', now: 1000 + 16, distance: 400, scrollTop: 600 }
+    ])
+    assert.equal(state.autoFollow, false, 'scrollTop 上移说明用户真的滚走了，要允许脱离')
+    assert.equal(state.showJump, true)
+    assert.equal(state.distanceToBottom, 400)
+  })
+  check('程序化窗口内内容增长 400px 但 scrollTop 未变 → 不得判脱离（P1 回归）', () => {
+    const { state } = run([
+      { type: 'programmaticWrite', now: 1000, toBottom: true, scrollTop: 1000 },
+      { type: 'scroll', now: 1000 + 16, distance: 400, scrollTop: 1000 }
+    ])
+    assert.equal(state.autoFollow, true, '内容增长导致的 distance 变大不是用户拖动')
+    assert.equal(state.showJump, false)
+    assert.equal(state.distanceToBottom, 400, '距底距离仍要更新（未读清零口径）')
+  })
+  check('clickJumpLatest 后窗口外 scroll(distance=6, scrollTop 未变) → 仍保持跟随', () => {
+    const { state } = run([
+      { type: 'clickJumpLatest', now: 1000 },
+      { type: 'programmaticWrite', now: 1000, toBottom: true, scrollTop: 1000 },
+      { type: 'scroll', now: 1000 + PROGRAMMATIC_WINDOW_MS + 1, distance: 6, scrollTop: 1000 }
+    ])
+    assert.equal(state.autoFollow, true)
+    assert.equal(state.showJump, false)
+  })
   check('程序化窗口内的 scroll 仍记下真实距底距离（未读清零口径不误判为「在看底部」）', () => {
     // 用户滚轮刚脱离，紧接着的 scroll 事件若正好落在程序化窗口内：
     // autoFollow 不变，但 distanceToBottom 必须更新 → isStickToBottom=false
@@ -312,14 +348,20 @@ function main() {
   check('存在程序化写入标记逻辑（markProgrammaticWrite → programmaticWrite 事件）', () => {
     assert.ok(/function markProgrammaticWrite\(/.test(src))
     assert.ok(/type:\s*'programmaticWrite'/.test(src))
-    assert.ok(/markProgrammaticWrite\(true\)\s*\n\s*el\.scrollTop = el\.scrollHeight/.test(src))
+    assert.ok(
+      /el\.scrollTop = el\.scrollHeight\s*\n\s*markProgrammaticWrite\(true, el\.scrollTop\)/.test(src)
+    )
   })
   check('scrollToBottom 写入前先判 autoFollow 并置程序化窗口', () => {
     assert.ok(/if \(!el \|\| !scrollState\.value\.autoFollow\) return/.test(src))
     assert.ok(!/if \(!el \|\| !stick\.value\) return/.test(src))
   })
   check('onScroll 走 dispatchScroll（程序化窗口内会被忽略），不再直接改 stick', () => {
-    assert.ok(/dispatchScroll\(\{\s*type:\s*'scroll',\s*now:\s*nowMs\(\),\s*distance\s*\}\)/.test(src))
+    assert.ok(
+      /dispatchScroll\(\{\s*type:\s*'scroll',\s*now:\s*nowMs\(\),\s*distance,\s*scrollTop:\s*el\.scrollTop\s*\}\)/.test(
+        src
+      )
+    )
     assert.ok(!/stick\.value\s*=/.test(src))
     assert.ok(!/showJump\.value\s*=/.test(src))
   })
@@ -347,6 +389,31 @@ function main() {
       /markProgrammaticWrite\(false\)\s*\n\s*container\.scrollTop = anchor\.top \+ delta/.test(src)
     )
     assert.ok(/markProgrammaticWrite\(false\)\s*\n\s*container\.scrollTop \+=/.test(src))
+  })
+  check('.chat-jump 不用 transform 居中（不依赖全局 button:active 规则，main.css 保持原样）', () => {
+    const css = readFileSync(join(root, 'src/renderer/src/assets/main.css'), 'utf8')
+    assert.ok(
+      /button:not\(:disabled\):active\s*\{[^}]*transform:\s*translateY\(0\.5px\);/.test(css),
+      'main.css 的全局 button:active 必须保持原 transform: translateY(0.5px)'
+    )
+    assert.ok(
+      !/button:not\(:disabled\):active\s*\{[^}]*translate:/.test(css),
+      'main.css 的 button:active 不得改用独立的 translate 属性（会对自带 transform 的按钮产生全局副作用）'
+    )
+    const jump = src.match(/\.chat-jump\s*\{[^}]*\}/)
+    assert.ok(jump, '找不到 .chat-jump 样式块')
+    assert.ok(
+      !/translateX\(-50%\)/.test(jump[0]),
+      '.chat-jump 不得再依赖 transform: translateX(-50%) 居中'
+    )
+    assert.ok(
+      /margin-inline:\s*auto/.test(jump[0]) && /width:\s*fit-content/.test(jump[0]),
+      '.chat-jump 必须用 left/right:0 + margin-inline:auto + width:fit-content 居中'
+    )
+    assert.ok(
+      !/\.chat-jump:active\s*\{/.test(src),
+      '不再需要 .chat-jump:active 兜底规则'
+    )
   })
 
   console.log('\n[9] 边界打磨（不可滚列表 / pointerup / ctrl+wheel）')
