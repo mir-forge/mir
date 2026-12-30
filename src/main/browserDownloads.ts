@@ -3,6 +3,12 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { v4 as uuidv4 } from 'uuid'
 import { getStore } from './store'
+import { downloadEngine } from './downloads/engine'
+import {
+  normalizeDownloadAccelerationSettings,
+  shouldTakeOver,
+  type DownloadAccelerationSettings
+} from '../shared/downloadEngine'
 import type {
   BrowserDownloadEvent,
   BrowserDownloadItem,
@@ -15,6 +21,83 @@ export const BROWSER_PARTITION = 'persist:browser'
 export const MAX_PERSISTED_DOWNLOADS = 100
 const BROADCAST_THROTTLE_MS = 200
 const STORE_KEY = 'browserDownloads'
+
+const BYPASS_MAX_ENTRIES = 32
+const BYPASS_TTL_MS = 15000
+const FALLBACK_TTL_MS = 60000
+
+interface BypassRequestEntry {
+  method: string
+  headers: Record<string, string>
+  referrer: string
+  at: number
+}
+
+const bypassRequests = new Map<string, BypassRequestEntry>()
+const bypassRegisteredSessions = new WeakSet<object>()
+const fallbackMemory = new Map<string, number>()
+
+function recordBypassRequest(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  referrer: string
+): void {
+  if (!url) return
+  bypassRequests.delete(url)
+  bypassRequests.set(url, { method, headers: { ...headers }, referrer, at: Date.now() })
+  while (bypassRequests.size > BYPASS_MAX_ENTRIES) {
+    const oldest = bypassRequests.keys().next().value
+    if (typeof oldest !== 'string') break
+    bypassRequests.delete(oldest)
+  }
+}
+
+function lookupBypassRequest(url: string, urlChain: string[]): BypassRequestEntry | undefined {
+  const now = Date.now()
+  const candidates: string[] = []
+  if (url) candidates.push(url)
+  if (Array.isArray(urlChain)) {
+    for (let i = urlChain.length - 1; i >= 0; i--) {
+      if (urlChain[i] && !candidates.includes(urlChain[i])) candidates.push(urlChain[i])
+    }
+  }
+  for (const candidate of candidates) {
+    const entry = bypassRequests.get(candidate)
+    if (!entry) continue
+    if (now - entry.at > BYPASS_TTL_MS) {
+      bypassRequests.delete(candidate)
+      continue
+    }
+    return entry
+  }
+  return undefined
+}
+
+function rememberFallback(url: string): void {
+  if (!url) return
+  fallbackMemory.set(url, Date.now() + FALLBACK_TTL_MS)
+}
+
+function isFallbackRemembered(url: string): boolean {
+  if (!url) return false
+  const until = fallbackMemory.get(url)
+  if (!until) return false
+  if (Date.now() > until) {
+    fallbackMemory.delete(url)
+    return false
+  }
+  return true
+}
+
+function readDownloadAccelerationSettings(): DownloadAccelerationSettings {
+  try {
+    const raw = getStore().get('settings') as { downloadAcceleration?: unknown } | undefined
+    return normalizeDownloadAccelerationSettings(raw?.downloadAcceleration)
+  } catch {
+    return normalizeDownloadAccelerationSettings(undefined)
+  }
+}
 
 export interface PopupWindowMeta {
   window: BrowserWindow
@@ -71,18 +154,28 @@ export function resolveUniqueDownloadPath(
  * Any leftover `progressing` / `paused` records are corrected to `interrupted`
  * and capped at `MAX_PERSISTED_DOWNLOADS`.
  */
-export function normalizePersistedDownloads(raw: unknown): BrowserDownloadItem[] {
+export function normalizePersistedDownloads(
+  raw: unknown,
+  resumableIds?: Set<string>
+): BrowserDownloadItem[] {
   if (!Array.isArray(raw)) return []
   const result: BrowserDownloadItem[] = []
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue
     const rec = entry as Partial<BrowserDownloadItem>
     if (typeof rec.id !== 'string' || typeof rec.url !== 'string') continue
+    const engine = rec.engine === 'native' || rec.engine === 'chromium' ? rec.engine : undefined
+    const resumableNative = engine === 'native' && Boolean(resumableIds?.has(rec.id))
     let state: DownloadState = rec.state ?? 'interrupted'
+    let canResume = false
     if (state === 'progressing' || state === 'paused') {
-      state = 'interrupted'
+      state = resumableNative ? 'paused' : 'interrupted'
+      canResume = resumableNative
+    } else if (state === 'interrupted' && resumableNative) {
+      state = 'paused'
+      canResume = true
     }
-    result.push({
+    const item: BrowserDownloadItem = {
       id: rec.id,
       url: rec.url,
       filename: typeof rec.filename === 'string' && rec.filename ? rec.filename : 'download',
@@ -92,11 +185,23 @@ export function normalizePersistedDownloads(raw: unknown): BrowserDownloadItem[]
       receivedBytes: typeof rec.receivedBytes === 'number' && Number.isFinite(rec.receivedBytes) ? rec.receivedBytes : 0,
       speedBytesPerSec: 0,
       state,
-      canResume: false,
+      canResume,
       startedAt: typeof rec.startedAt === 'number' ? rec.startedAt : Date.now(),
       completedAt: typeof rec.completedAt === 'number' ? rec.completedAt : undefined,
       error: typeof rec.error === 'string' ? rec.error : undefined
-    })
+    }
+    if (engine) item.engine = engine
+    if (typeof rec.connections === 'number' && Number.isFinite(rec.connections)) {
+      item.connections = rec.connections
+    }
+    if (typeof rec.etaSeconds === 'number' && Number.isFinite(rec.etaSeconds)) {
+      item.etaSeconds = rec.etaSeconds
+    }
+    if (typeof rec.accelerated === 'boolean') item.accelerated = rec.accelerated
+    if (typeof rec.fromWebContentsId === 'number' && Number.isFinite(rec.fromWebContentsId)) {
+      item.fromWebContentsId = rec.fromWebContentsId
+    }
+    result.push(item)
     if (result.length >= MAX_PERSISTED_DOWNLOADS) break
   }
   return result
@@ -118,14 +223,22 @@ export function isBlankDownloadPopup(
   return false
 }
 
-function loadFromStore(): void {
+function loadFromStore(resumableIds?: Set<string>): void {
   historyItems.length = 0
   try {
     const raw = getStore().get(STORE_KEY)
-    const normalized = normalizePersistedDownloads(raw)
+    const normalized = normalizePersistedDownloads(raw, resumableIds)
     historyItems.push(...normalized)
     // Persist back if any in-flight status was corrected
-    if (Array.isArray(raw) && raw.some((r: any) => r?.state === 'progressing' || r?.state === 'paused')) {
+    if (
+      Array.isArray(raw) &&
+      raw.some(
+        (r: any) =>
+          r?.state === 'progressing' ||
+          r?.state === 'paused' ||
+          (r?.engine === 'native' && resumableIds?.has(r?.id))
+      )
+    ) {
       persistToStore()
     }
   } catch (err) {
@@ -287,6 +400,44 @@ async function openPathResult(targetPath: string): Promise<BrowserDownloadOpenRe
   }
 }
 
+function handleEngineFallback(id: string, url: string): void {
+  rememberFallback(url)
+  const idx = historyItems.findIndex((x) => x.id === id)
+  if (idx !== -1) {
+    historyItems.splice(idx, 1)
+    persistToStore()
+    emitEvent({ type: 'removed', id })
+  }
+  try {
+    const ses = session.fromPartition(BROWSER_PARTITION, { cache: true })
+    ses.downloadURL(url)
+  } catch (err) {
+    console.warn('[browserDownloads] fallback downloadURL failed:', err)
+  }
+}
+
+function registerBypassRequestListener(ses: Electron.Session): void {
+  if (bypassRegisteredSessions.has(ses)) return
+  bypassRegisteredSessions.add(ses)
+  try {
+    ses.webRequest.onBeforeSendHeaders({ urls: ['*://*/*'] }, (details, callback) => {
+      try {
+        recordBypassRequest(
+          details.url,
+          details.method || '',
+          details.requestHeaders || {},
+          details.referrer || ''
+        )
+      } catch {
+        // ignore recording failures
+      }
+      callback({ requestHeaders: details.requestHeaders })
+    })
+  } catch (err) {
+    console.warn('[browserDownloads] failed to register onBeforeSendHeaders:', err)
+  }
+}
+
 export function initBrowserDownloads(
   getMainWindow: () => BrowserWindow | null,
   popupTracker?: PopupTracker
@@ -297,9 +448,23 @@ export function initBrowserDownloads(
   if (initialized) return
   initialized = true
 
-  loadFromStore()
+  downloadEngine.configure({
+    emit: (record, type) => {
+      upsertHistory(record)
+      if (record.state !== 'progressing') persistToStore()
+      emitEvent({ type, item: { ...record } })
+    },
+    onFallback: (id, url) => handleEngineFallback(id, url),
+    getSettings: readDownloadAccelerationSettings
+  })
+
+  const resumableIds = downloadEngine.getResumableIds()
+  loadFromStore(resumableIds)
+  downloadEngine.restore()
 
   const ses = session.fromPartition(BROWSER_PARTITION, { cache: true })
+  registerBypassRequestListener(ses)
+
   ses.on('will-download', (_event, item, webContents) => {
     const downloadsDir = app.getPath('downloads')
     try {
@@ -310,15 +475,81 @@ export function initBrowserDownloads(
 
     const rawFilename = item.getFilename() || 'download'
     const savePath = resolveUniqueDownloadPath(downloadsDir, rawFilename)
-    item.setSavePath(savePath)
-
     const now = Date.now()
     const id = uuidv4()
     const fromWebContentsId = webContents && !webContents.isDestroyed() ? webContents.id : undefined
+    const url = item.getURL() || ''
+    let urlChain: string[] = [url]
+    try {
+      if (typeof item.getURLChain === 'function') {
+        const chain = item.getURLChain()
+        if (Array.isArray(chain) && chain.length > 0) urlChain = chain
+      }
+    } catch {
+      urlChain = [url]
+    }
+    const bypass = lookupBypassRequest(url, urlChain)
+    const settings = readDownloadAccelerationSettings()
+    const decision = isFallbackRemembered(url)
+      ? { takeOver: false, reason: 'fallback' as const }
+      : shouldTakeOver({
+          url,
+          urlChain,
+          method: bypass?.method,
+          totalBytes: item.getTotalBytes() || 0,
+          mimeType: item.getMimeType() || '',
+          headers: bypass?.headers,
+          settings
+        })
+
+    if (decision.takeOver) {
+      item.setSavePath(savePath)
+      try {
+        item.cancel()
+      } catch {
+        // ignore
+      }
+      const engineRecord: BrowserDownloadItem = {
+        id,
+        url,
+        filename: path.basename(savePath),
+        savePath,
+        mimeType: item.getMimeType() || '',
+        totalBytes: item.getTotalBytes() || 0,
+        receivedBytes: 0,
+        speedBytesPerSec: 0,
+        state: 'progressing',
+        canResume: true,
+        startedAt: now,
+        fromWebContentsId,
+        engine: 'native',
+        connections: settings.connections,
+        accelerated: true
+      }
+      upsertHistory(engineRecord)
+      emitEvent({ type: 'created', item: { ...engineRecord } })
+      maybeCloseBlankPopup(webContents)
+      downloadEngine.enqueue({
+        id,
+        url,
+        savePath,
+        filename: path.basename(savePath),
+        headers: bypass?.headers,
+        referrer: bypass?.referrer,
+        totalBytes: engineRecord.totalBytes,
+        connections: settings.connections,
+        chunkSize: Math.floor(settings.chunkSizeMB * 1024 * 1024),
+        mimeType: engineRecord.mimeType,
+        fromWebContentsId
+      })
+      return
+    }
+
+    item.setSavePath(savePath)
 
     const record: BrowserDownloadItem = {
       id,
-      url: item.getURL() || '',
+      url,
       filename: path.basename(savePath),
       savePath,
       mimeType: item.getMimeType() || '',
@@ -409,6 +640,7 @@ export function registerBrowserDownloadIpc(): void {
   ipcMain.handle('browser-download:list', () => listBrowserDownloads())
 
   ipcMain.handle('browser-download:pause', (_e, id: string) => {
+    if (downloadEngine.has(id)) return downloadEngine.pause(id)
     const entry = activeDownloads.get(id)
     if (!entry) return false
     try {
@@ -427,6 +659,7 @@ export function registerBrowserDownloadIpc(): void {
   })
 
   ipcMain.handle('browser-download:resume', (_e, id: string) => {
+    if (downloadEngine.has(id)) return downloadEngine.resume(id)
     const entry = activeDownloads.get(id)
     if (!entry) return false
     try {
@@ -444,6 +677,7 @@ export function registerBrowserDownloadIpc(): void {
   })
 
   ipcMain.handle('browser-download:cancel', (_e, id: string) => {
+    if (downloadEngine.has(id)) return downloadEngine.cancel(id)
     const entry = activeDownloads.get(id)
     if (!entry) return false
     try {
@@ -455,6 +689,7 @@ export function registerBrowserDownloadIpc(): void {
   })
 
   ipcMain.handle('browser-download:retry', (_e, id: string) => {
+    if (downloadEngine.has(id)) return downloadEngine.retry(id)
     const entry = activeDownloads.get(id)
     if (entry && entry.item.canResume()) {
       try {
@@ -504,6 +739,7 @@ export function registerBrowserDownloadIpc(): void {
   )
 
   ipcMain.handle('browser-download:remove', (_e, id: string) => {
+    if (downloadEngine.has(id)) downloadEngine.remove(id)
     const entry = activeDownloads.get(id)
     if (entry) {
       clearEntryTimer(entry)

@@ -20,6 +20,14 @@ export interface BrowserDownloadItem {
   completedAt?: number
   error?: string
   fromWebContentsId?: number
+  /** 下载通道：native = 自研多连接引擎，chromium = Electron 原生下载（缺省视为原生） */
+  engine?: 'native' | 'chromium'
+  /** 引擎并发连接数（仅 engine === 'native' 时有意义） */
+  connections?: number
+  /** 预估剩余秒数（仅进度中） */
+  etaSeconds?: number
+  /** 是否走了加速引擎 */
+  accelerated?: boolean
 }
 
 export interface BrowserDownloadEvent {

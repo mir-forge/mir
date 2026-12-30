@@ -33,10 +33,31 @@ const stubPath = join(work, 'stub-electron.cjs')
 writeFileSync(
   stubPath,
   `const state = () => globalThis.__mirTest
+const path = require('path')
+const makeSession = () => ({
+  on: () => {},
+  downloadURL: () => {},
+  getUserAgent: () => 'mir-selftest-ua',
+  cookies: { get: async () => [] },
+  webRequest: { onBeforeSendHeaders: () => {} }
+})
 module.exports = {
-  app: { getPath: () => state().downloadsDir },
+  app: {
+    getPath: (name) =>
+      name === 'userData'
+        ? state().userDataDir || path.join(state().downloadsDir, '..', 'mir-user-data')
+        : state().downloadsDir
+  },
   ipcMain: { handle: (ch, fn) => { state().ipcHandlers[ch] = fn } },
-  session: { fromPartition: () => ({ on: () => {}, downloadURL: () => {} }) },
+  session: { fromPartition: () => makeSession() },
+  net: {
+    request: () => ({
+      on: () => {},
+      setHeader: () => {},
+      abort: () => {},
+      end: () => {}
+    })
+  },
   shell: {
     openPath: async (p) => { state().openPathCalls.push(p); return state().openPathResult },
     showItemInFolder: (p) => { state().showItemInFolderCalls.push(p) }
@@ -82,6 +103,7 @@ try {
 
   globalThis.__mirTest = {
     downloadsDir,
+    userDataDir: join(work, 'userData'),
     ipcHandlers: {},
     openPathResult: '',
     openPathCalls: [],

@@ -39,6 +39,7 @@ import { initUpdater, setUpdaterStateListener, performPendingUpdate, hasPendingU
 import { registerPluginProtocol, initMainPlugins, PLUGIN_SCHEME } from './plugins'
 import { registerDocPreviewProtocol, clearDocRootTokens, DOC_PREVIEW_SCHEME } from './docPreview'
 import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
+import { downloadEngine } from './downloads/engine'
 import { forgetWebviewThrottle, initWebviewThrottle, markWebviewCdpAttached, reapplyWebviewThrottle } from './webviewThrottle'
 import { applyGlobalProxy } from './proxy'
 import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
@@ -695,6 +696,8 @@ app.on('before-quit', (event) => {
   // Persist the window geometry so the next launch restores it. Done before the
   // preventDefault() branch below because that path re-enters before-quit.
   flushWindowState()
+  // 把下载引擎在途任务标 paused 并同步写盘（.part 与 meta 保留，下次启动可续传）
+  downloadEngine.flushAndPauseAll()
   // Kill every PTY child process so no shells outlive the app.
   killAllPtyProcesses()
   // 停掉进程采样定时器（有人在看「进程与存储」时才会存在）
