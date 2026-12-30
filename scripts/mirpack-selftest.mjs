@@ -146,6 +146,9 @@ try {
     createTarBuffer,
     parseTarBuffer,
     buildPack,
+    checkPackEncryption,
+    isLogicalAllowedForDomain,
+    planImport,
     collectDomainEntries,
     defaultPackFileName,
     unpackBuffer,
@@ -380,6 +383,32 @@ try {
     assert(validateManifest(dup).ok === false, '重复条目')
   })
 
+  await check('validateManifest：条目 logical 必须属于所声明的数据域（防跨域伪装）', () => {
+    const forged = JSON.parse(JSON.stringify(makeManifest()))
+    forged.entries = [
+      {
+        logical: 'userData/assistant-schedules/schedules.json',
+        domain: 'memory',
+        size: 2,
+        sha256: 'a'.repeat(64)
+      }
+    ]
+    const result = validateManifest(forged)
+    assert(result.ok === false, '把 schedules.json 标成 memory 域必须拒绝')
+    assert(/不属于所声明的数据域/.test(result.error), `错误应说明跨域：${result.error}`)
+
+    // 合法来源：该域 files 前缀下的条目 / 该域的 state entry
+    assert(isLogicalAllowedForDomain('memory', 'home/.mir/assistant-memory.md'), '精确文件')
+    assert(isLogicalAllowedForDomain('memory', 'home/.mir/assistant-memory-archive/x.md'), '目录前缀')
+    assert(isLogicalAllowedForDomain('notes', 'userData/plugin-data/mir-note/notes/a.md'), 'notes 前缀')
+    assert(isLogicalAllowedForDomain('tasks', 'userData/assistant-tasks/tasks.json'), 'tasks 文件')
+    assert(isLogicalAllowedForDomain('settings', 'userData/state/settings.json'), 'state entry')
+    // 非法来源
+    assert(!isLogicalAllowedForDomain('memory', 'userData/state/settings.json'), '别的域的 state entry')
+    assert(!isLogicalAllowedForDomain('memory', 'home/.mir/assistant-memory.md.bak'), '前缀边界不匹配')
+    assert(!isLogicalAllowedForDomain('memory', 'userData/assistant-schedules/schedules.json'), '别的域的文件')
+  })
+
   // -------------------------------------------------------------------------
   console.log('\n[3] computeDiff（新增 / 覆盖 / 相同 / 冲突）')
   // -------------------------------------------------------------------------
@@ -425,7 +454,7 @@ try {
       { id: 'a1', command: 'cmd1', env: { KEY: 'local-secret' } },
       { id: 'a2', command: 'cmd2' }
     ],
-    mcpServers: [{ name: 'fs', command: 'npx' }]
+    mcpServers: [{ id: 's1', name: 'fs', command: 'npx' }]
   }
   const agentsIncoming = {
     agents: [
@@ -433,8 +462,8 @@ try {
       { id: 'a3', command: 'cmd3' }
     ],
     mcpServers: [
-      { name: 'fs', command: 'npx-new' },
-      { name: 'git', command: 'npx-git' }
+      { id: 's1', name: 'fs', command: 'npx-new' },
+      { id: 's2', name: 'git', command: 'npx-git' }
     ]
   }
 
@@ -443,8 +472,8 @@ try {
     assertEqual(merged.agents.map((a) => a.id), ['a1', 'a2', 'a3'])
     assertEqual(merged.agents[0].command, 'cmd1', '同 id 保留本地')
     assertEqual(merged.agents[0].env, { KEY: 'local-secret' }, '本地 env 保留')
-    assertEqual(merged.mcpServers.map((s) => s.name), ['fs', 'git'])
-    assertEqual(merged.mcpServers[0].command, 'npx', '同 name 保留本地')
+    assertEqual(merged.mcpServers.map((s) => s.id), ['s1', 's2'])
+    assertEqual(merged.mcpServers[0].command, 'npx', '同 id 保留本地')
   })
 
   await check('agents：replace 覆盖标量但同 id 数组项仍保留本地', () => {
@@ -463,6 +492,17 @@ try {
   await check('skip 策略原样返回本地', () => {
     const merged = mergeDomain('agents', agentsLocal, agentsIncoming, 'skip')
     assertEqual(merged, agentsLocal)
+  })
+
+  await check('mcpServers 以 id 为 identity（同名不同 id 视为两条，不再按 name 去重）', () => {
+    const merged = mergeDomain(
+      'agents',
+      { mcpServers: [{ id: 's1', name: 'fs', command: 'a' }] },
+      { mcpServers: [{ id: 's2', name: 'fs', command: 'b' }] },
+      'merge-if-absent'
+    )
+    assertEqual(merged.mcpServers.map((s) => s.id), ['s1', 's2'], '同名不同 id 不应被当成同一条')
+    assertEqual(getDomainSpec('agents').arrayIdKeys.mcpServers, 'id')
   })
 
   await check('projects 按 path 合并', () => {
@@ -739,6 +779,27 @@ try {
     await assertRejects(() => unpackBuffer(gz), /sha256 校验失败|大小不匹配/)
   })
 
+  await check('同长度篡改 → 必须由 sha256 校验拦下（不被大小校验掩盖）', async () => {
+    const original = Buffer.from('{"theme":1}\n')
+    const tampered = Buffer.from('{"theme":2}\n')
+    assertEqual(tampered.length, original.length, '构造的同长度篡改字节数必须一致')
+    const manifest = makeManifest({
+      entries: [
+        {
+          logical: 'userData/state/settings.json',
+          domain: 'settings',
+          size: original.length,
+          sha256: sha256Hex(original)
+        }
+      ]
+    })
+    const tar = createTarBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+      { name: 'userData/state/settings.json', data: tampered }
+    ])
+    await assertRejects(() => unpackBuffer(gzipSync(tar)), /sha256 校验失败/)
+  })
+
   await check('包内缺少 manifest 声明的条目 → 拒绝', async () => {
     const manifest = makeManifest()
     const tar = createTarBuffer([{ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) }])
@@ -892,6 +953,25 @@ try {
     assert(manifest.redacted.length === 0 || Array.isArray(manifest.redacted), 'redacted 数组存在')
   })
 
+  await check('checkPackEncryption：含凭据缺口令在弹保存框前就拦住（D6）', () => {
+    assert(
+      /必须设置口令加密/.test(
+        checkPackEncryption({ preset: 'knowledge', includeCredentials: true }) || ''
+      ),
+      '勾选包含凭据但没口令应报错'
+    )
+    assert(
+      /必须设置口令加密/.test(checkPackEncryption({ domains: ['credentials'] }) || ''),
+      '显式选 credentials 域也必须加密'
+    )
+    assertEqual(
+      checkPackEncryption({ preset: 'knowledge', includeCredentials: true, passphrase: 'pw' }),
+      null,
+      '给了口令应通过'
+    )
+    assertEqual(checkPackEncryption({ preset: 'knowledge' }), null, '不含凭据不需要口令')
+  })
+
   await check('勾选凭据但不给口令 → 直接拒绝（强制加密）', async () => {
     await assertRejects(
       () => buildPack(packCtx, { preset: 'knowledge', includeCredentials: true }),
@@ -990,7 +1070,7 @@ try {
       `应报告将被保留的本地凭据：${JSON.stringify(agentsDomain.preservedCredentials)}`
     )
     assert(
-      agentsDomain.preservedCredentials.includes('agents.mcpServers[name:fs].env'),
+      agentsDomain.preservedCredentials.includes('agents.mcpServers[id:m1].env'),
       `mcpServers 凭据也应报告：${JSON.stringify(agentsDomain.preservedCredentials)}`
     )
     const modelsDomain = inspected.domains.find((d) => d.domain === 'models')
@@ -1064,7 +1144,13 @@ try {
     // models 文件：apiKey 保留本地（包里没有），其余 replace
     const models = JSON.parse(readFileSync(join(targetHome, '.mir-harness/config.json'), 'utf8'))
     assertEqual(models.apiKey, 'local-api-key', '本地 apiKey 必须保留')
-    assertEqual(models.models[0].apiKey, 'local-m1', '本地 models[].apiKey 必须保留')
+    const localModelEntry = models.models.find((m) => m.id === 'm1')
+    assert(localModelEntry, `归一化后 m1 仍应在 models 列表里：${JSON.stringify(models.models)}`)
+    assertEqual(localModelEntry.apiKey, 'local-m1', '本地 models[].apiKey 必须保留')
+    assert(
+      models.models.some((m) => m.id === models.model),
+      '归一化后选中的 model 必须在 models 列表里'
+    )
     assertEqual(models.apiBase, 'https://api.deepseek.com/v1', '非凭据字段按 replace 覆盖')
     assertEqual(models.model, 'deepseek-chat')
 
@@ -1119,6 +1205,7 @@ try {
     // 制造写入失败：把目标文件路径占成目录，rename 到目录会抛错
     rmSync(join(targetHome, '.mir/assistant-memory.md'), { force: true })
     mkdirSync(join(targetHome, '.mir/assistant-memory.md'), { recursive: true })
+    const snapshotsBeforeFailure = listSnapshots(targetUserData).length
     const result = applyImport({
       roots: targetRoots,
       store: targetStore,
@@ -1129,6 +1216,12 @@ try {
     })
     assert(result.ok === false, '应失败')
     assert(result.rolledBack === true, `应自动回滚：${result.error}`)
+    assertEqual(result.snapshotId, undefined, '已回滚的失败导入不保留快照')
+    assertEqual(
+      listSnapshots(targetUserData).length,
+      snapshotsBeforeFailure,
+      '失败并已回滚的导入不得占用快照配额'
+    )
     assertEqual(targetStore.get('settings').theme, 'light', 'store 已回滚')
     const models = JSON.parse(readFileSync(join(targetHome, '.mir-harness/config.json'), 'utf8'))
     assertEqual(models.apiBase, 'https://local/v1', '已写文件也回滚')
@@ -1301,6 +1394,216 @@ try {
     assertEqual(formatLocalTime(''), '—')
     assertEqual(formatLocalTime('not-a-date'), 'not-a-date')
   })
+  // -------------------------------------------------------------------------
+  console.log('\n[12] merge-if-absent 保留本地文件（D1）+ 跨域伪装 / 凭据放行收紧（D2 / D3）')
+  // -------------------------------------------------------------------------
+
+  const mtHome = join(work, 'mt-home')
+  const mtUserData = join(work, 'mt-userData')
+  const mtRoots = { home: mtHome, userData: mtUserData }
+
+  // 本地已有同名文件（内容与包内不同）
+  writeFile(join(mtHome, '.mir/assistant-memory.md'), '# 本机记忆-重要\n')
+  writeFile(join(mtHome, '.agents/skills/my-skill/SKILL.md'), '# 本机技能\n')
+  writeFile(join(mtUserData, 'plugin-data/mir-note/notes/2026-12-30-a1b2.md'), '# 本机笔记\n')
+  writeFile(join(mtUserData, 'userscripts/demo.user.js'), '// 本机脚本\n')
+
+  const mtStore = fakeStore({})
+  const skipOthers = {
+    settings: 'skip',
+    models: 'skip',
+    agents: 'skip',
+    remote: 'skip',
+    projects: 'skip',
+    tasks: 'skip'
+  }
+
+  await check('inspectImport：merge-if-absent 下已存在的本地文件计入「相同 / 保留本地」明细', async () => {
+    const unpacked = await unpackBuffer(packed.buffer)
+    const inspected = inspectImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest: unpacked.manifest,
+      entries: unpacked.entries
+    })
+    assert(inspected.ok === true, `预检应通过：${JSON.stringify(inspected.errors)}`)
+    const memoryDomain = inspected.domains.find((d) => d.domain === 'memory')
+    assert(
+      memoryDomain.diff.counts.keptLocal >= 1,
+      `memory 域应计入保留本地：${JSON.stringify(memoryDomain.diff.counts)}`
+    )
+    assert(
+      memoryDomain.diff.keptLocal.some((item) => item.path === 'home/.mir/assistant-memory.md'),
+      `保留本地明细应含 assistant-memory.md：${JSON.stringify(memoryDomain.diff.keptLocal)}`
+    )
+    assertEqual(memoryDomain.diff.counts.overwritten, 0, 'merge-if-absent 下不应有覆盖')
+    assert(
+      memoryDomain.diff.added.some((item) => item.path === 'home/.mir/assistant-memory-archive/topic.md'),
+      '本地不存在的文件应算新增'
+    )
+    assert(
+      memoryDomain.diff.counts.same >= memoryDomain.diff.counts.keptLocal,
+      '保留本地同时计入 same'
+    )
+    assertEqual(
+      inspected.totals.keptLocal,
+      inspected.domains.reduce((sum, d) => sum + d.diff.counts.keptLocal, 0),
+      'totals.keptLocal 应为各域之和'
+    )
+    // 预检不得写盘
+    assertEqual(readFileSync(join(mtHome, '.mir/assistant-memory.md'), 'utf8'), '# 本机记忆-重要\n')
+  })
+
+  await check('applyImport：merge-if-absent 不覆盖本地文件（memory / skills / notes / userscripts）', async () => {
+    const unpacked = await unpackBuffer(packed.buffer)
+    const result = applyImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest: unpacked.manifest,
+      entries: unpacked.entries,
+      perDomain: {
+        ...skipOthers,
+        memory: 'merge-if-absent',
+        skills: 'merge-if-absent',
+        notes: 'merge-if-absent',
+        userscripts: 'merge-if-absent'
+      },
+      appVersion: '0.3.173'
+    })
+    assert(result.ok === true, `导入应成功：${result.error}`)
+    assertEqual(
+      readFileSync(join(mtHome, '.mir/assistant-memory.md'), 'utf8'),
+      '# 本机记忆-重要\n',
+      'merge-if-absent 下本地记忆不得被覆盖'
+    )
+    assertEqual(
+      readFileSync(join(mtHome, '.agents/skills/my-skill/SKILL.md'), 'utf8'),
+      '# 本机技能\n',
+      'merge-if-absent 下本地技能不得被覆盖'
+    )
+    assertEqual(
+      readFileSync(join(mtUserData, 'plugin-data/mir-note/notes/2026-12-30-a1b2.md'), 'utf8'),
+      '# 本机笔记\n',
+      'merge-if-absent 下本地笔记不得被覆盖'
+    )
+    assertEqual(
+      readFileSync(join(mtUserData, 'userscripts/demo.user.js'), 'utf8'),
+      '// 本机脚本\n',
+      'merge-if-absent 下本地油猴脚本不得被覆盖'
+    )
+    // 本地没有的文件仍然补进来
+    assert(existsSync(join(mtHome, '.mir/assistant-memory-archive/topic.md')), '本地不存在的归档应写入')
+    assert(existsSync(join(mtUserData, 'userscripts/values/demo.json')), '本地不存在的 userscript values 应写入')
+    const memoryReport = result.domains.find((d) => d.domain === 'memory')
+    assert(
+      memoryReport.keptFiles.includes('home/.mir/assistant-memory.md'),
+      `报告应标明保留本地：${JSON.stringify(memoryReport)}`
+    )
+    assert(
+      !memoryReport.files.includes('home/.mir/assistant-memory.md'),
+      '保留本地的文件不应出现在写入列表里'
+    )
+  })
+
+  await check('applyImport：replace 策略才覆盖本地文件', async () => {
+    const unpacked = await unpackBuffer(packed.buffer)
+    const result = applyImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest: unpacked.manifest,
+      entries: unpacked.entries,
+      perDomain: {
+        ...skipOthers,
+        memory: 'replace',
+        skills: 'skip',
+        notes: 'skip',
+        userscripts: 'skip'
+      },
+      appVersion: '0.3.173'
+    })
+    assert(result.ok === true, `导入应成功：${result.error}`)
+    assertEqual(
+      readFileSync(join(mtHome, '.mir/assistant-memory.md'), 'utf8'),
+      '# 记忆\n- 源机条目\n',
+      'replace 才覆盖本地记忆'
+    )
+    const memoryReport = result.domains.find((d) => d.domain === 'memory')
+    assert(memoryReport.files.includes('home/.mir/assistant-memory.md'), 'replace 时应出现在写入列表')
+  })
+
+  await check('planImport：跨域伪装条目被拒绝（即使绕过 validateManifest）', async () => {
+    const unpacked = await unpackBuffer(packed.buffer)
+    const forged = JSON.parse(JSON.stringify(unpacked.manifest))
+    const schedulesEntry = forged.entries.find(
+      (entry) => entry.logical === 'userData/assistant-schedules/schedules.json'
+    )
+    schedulesEntry.domain = 'memory'
+    const { errors } = planImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest: forged,
+      entries: unpacked.entries
+    })
+    assert(errors.some((e) => /不属于该数据域/.test(e)), `应报跨域错误：${JSON.stringify(errors)}`)
+  })
+
+  await check('伪造包：manifest.domains 含 credentials 但条目域不是 credentials → 拒绝（D3）', async () => {
+    const payload = Buffer.from('{}x')
+    const forgedManifest = makeManifest({
+      domains: [
+        { id: 'credentials', entries: 0, bytes: 0 },
+        { id: 'memory', entries: 1, bytes: payload.length }
+      ],
+      entries: [
+        {
+          logical: 'home/.mir/ingress.json',
+          domain: 'memory',
+          size: payload.length,
+          sha256: sha256Hex(payload)
+        }
+      ]
+    })
+    const tar = createTarBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(forgedManifest)) },
+      { name: 'home/.mir/ingress.json', data: payload }
+    ])
+    await assertRejects(() => unpackBuffer(gzipSync(tar)), /不属于所声明的数据域/)
+    // 凭据放行只看条目自身域：非 credentials 域永不因「整包声明了 credentials」而放行
+    assert(blacklistReason('home/.mir/ingress.json', { allowCredentials: false }), '非凭据域不得放行')
+    assertEqual(
+      blacklistReason('home/.mir/ingress.json', { allowCredentials: true }),
+      null,
+      'credentials 域自身可放行'
+    )
+  })
+
+  await check('state 条目只允许写该域声明的 store 键（防跨域写 store）', () => {
+    const payload = Buffer.from(
+      JSON.stringify({ settings: { theme: 'dark' }, 'remote.qqCreds': { token: 'forged' } })
+    )
+    const manifest = makeManifest({
+      domains: [{ id: 'settings', entries: 1, bytes: payload.length }],
+      entries: [
+        {
+          logical: 'userData/state/settings.json',
+          domain: 'settings',
+          size: payload.length,
+          sha256: sha256Hex(payload)
+        }
+      ]
+    })
+    const result = applyImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest,
+      entries: [{ logical: 'userData/state/settings.json', data: payload }],
+      perDomain: { settings: 'replace' }
+    })
+    assert(result.ok === false, '未声明的 store 键应被拒绝')
+    assert(/未声明的 store 键/.test(result.error || ''), `错误应说明未声明的 store 键：${result.error}`)
+    assertEqual(mtStore.get('remote.qqCreds'), undefined, '不得写入跨域 store 键')
+  })
+
 } finally {
   try {
     rmSync(work, { recursive: true, force: true })

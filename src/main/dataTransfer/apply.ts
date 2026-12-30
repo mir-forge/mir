@@ -15,6 +15,7 @@ import {
   computeDiff,
   deepEqual,
   getDomainSpec,
+  isLogicalAllowedForDomain,
   mergeDomainDetailed,
   restoreRoots,
   resolveLogicalPath,
@@ -30,9 +31,11 @@ import {
   type MirpackManifest,
   type MirpackRoots
 } from '../../shared/mirpack'
+import { normalizeHarnessConfig } from '../../shared/harness'
 import {
   createSnapshot,
   DEFAULT_KEEP_SNAPSHOTS,
+  deleteSnapshot,
   pruneSnapshots,
   rollbackSnapshot,
   type StoreLike
@@ -80,6 +83,10 @@ interface FilePlanItem {
   localJson?: unknown
   mergedJson?: unknown
   preserved: string[]
+  /** 本地是否已存在同名文件 */
+  localExists: boolean
+  /** merge-if-absent 且本地已有同名文件 → 保留本地（写入时跳过该文件） */
+  keepLocal: boolean
 }
 
 export interface DomainPlan {
@@ -113,6 +120,15 @@ function readLocalJson(absPath: string): unknown {
     return JSON.parse(raw) as unknown
   } catch {
     return undefined
+  }
+}
+
+/** 目标路径是否已存在一个普通文件（目录不算） */
+function localFileExists(absPath: string): boolean {
+  try {
+    return fs.statSync(absPath).isFile()
+  } catch {
+    return false
   }
 }
 
@@ -158,7 +174,13 @@ export function planImport(input: PlanInput): { plans: DomainPlan[]; errors: str
       if (!restored || typeof restored !== 'object' || Array.isArray(restored)) {
         errors.push(`${spec.id}：状态条目不是合法的 JSON 对象`)
       } else {
+        const allowedKeys = new Set(spec.storeKeys)
         for (const [key, incoming] of Object.entries(restored as Record<string, unknown>)) {
+          // 只允许写该域声明的 store 键，防止伪造 state 条目跨域写其它域的键
+          if (!allowedKeys.has(key)) {
+            errors.push(`${spec.id}：状态条目含未声明的 store 键 ${key}`)
+            continue
+          }
           const local = input.store.get(key)
           const { value: merged, preserved } = mergeDomainDetailed(spec.id, local, incoming, strategy)
           plan.store.push({ key, local, incoming, merged, preserved })
@@ -169,6 +191,11 @@ export function planImport(input: PlanInput): { plans: DomainPlan[]; errors: str
     for (const entry of input.manifest.entries) {
       if (entry.domain !== spec.id) continue
       if (entry.logical === stateLogical) continue
+      // 防御性校验：条目逻辑路径必须属于该域声明的来源（与 validateManifest 一致）
+      if (!isLogicalAllowedForDomain(spec.id, entry.logical)) {
+        errors.push(`${spec.id}：条目不属于该数据域 ${entry.logical}`)
+        continue
+      }
       const data = byLogical.get(entry.logical)
       if (!data) {
         errors.push(`${spec.id}：包内缺少条目 ${entry.logical}`)
@@ -181,16 +208,26 @@ export function planImport(input: PlanInput): { plans: DomainPlan[]; errors: str
       }
       const source = findFileSource(spec, entry.logical)
       const mode = fileMode(source)
+      const exists = localFileExists(targetPath)
       const item: FilePlanItem = {
         logical: entry.logical,
         mode,
         targetPath,
         incomingData: data,
-        preserved: []
+        preserved: [],
+        localExists: exists,
+        keepLocal: false
       }
       if (mode === 'json') {
         const incomingJson = restoreRoots(parseJsonBuffer(data), input.roots)
         const localJson = readLocalJson(targetPath)
+        // 本地 JSON 解析不了时无法合并：merge-if-absent 下宁可保留本地不覆盖
+        if (strategy === 'merge-if-absent' && exists && localJson === undefined) {
+          item.keepLocal = true
+          item.incomingJson = incomingJson
+          plan.files.push(item)
+          continue
+        }
         const { value: mergedJson, preserved } = mergeDomainDetailed(
           spec.id,
           localJson,
@@ -204,6 +241,10 @@ export function planImport(input: PlanInput): { plans: DomainPlan[]; errors: str
       } else if (mode === 'substitute') {
         item.incomingJson = restoreRoots(parseJsonBuffer(data), input.roots)
         item.localJson = readLocalJson(targetPath)
+        // 文件型条目（memory / skills / notes / userscripts …）：merge-if-absent 下本地已存在则不覆盖
+        item.keepLocal = strategy === 'merge-if-absent' && exists
+      } else {
+        item.keepLocal = strategy === 'merge-if-absent' && exists
       }
       plan.files.push(item)
     }
@@ -233,16 +274,24 @@ export interface InspectResult {
   ok: boolean
   errors: string[]
   domains: DomainInspect[]
-  totals: { added: number; overwritten: number; same: number; conflict: number; localOnly: number }
+  totals: {
+    added: number
+    overwritten: number
+    same: number
+    conflict: number
+    localOnly: number
+    keptLocal: number
+  }
   conflicts: Array<{ domain: string; path: string; local?: unknown; incoming?: unknown }>
 }
 
 function emptyDiff(): MirpackDiff {
   return {
-    counts: { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0 },
+    counts: { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0, keptLocal: 0 },
     conflicts: [],
     added: [],
-    overwritten: []
+    overwritten: [],
+    keptLocal: []
   }
 }
 
@@ -252,9 +301,11 @@ function accumulateDiff(target: MirpackDiff, delta: MirpackDiff): void {
   target.counts.same += delta.counts.same
   target.counts.conflict += delta.counts.conflict
   target.counts.localOnly += delta.counts.localOnly
+  target.counts.keptLocal += delta.counts.keptLocal
   target.conflicts.push(...delta.conflicts)
   target.added.push(...delta.added)
   target.overwritten.push(...delta.overwritten)
+  target.keptLocal.push(...delta.keptLocal)
 }
 
 /**
@@ -263,7 +314,7 @@ function accumulateDiff(target: MirpackDiff, delta: MirpackDiff): void {
 export function inspectImport(input: PlanInput): InspectResult {
   const { plans, errors } = planImport(input)
   const domains: DomainInspect[] = []
-  const totals = { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0 }
+  const totals = { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0, keptLocal: 0 }
   const conflicts: InspectResult['conflicts'] = []
 
   for (const plan of plans) {
@@ -276,17 +327,27 @@ export function inspectImport(input: PlanInput): InspectResult {
       preserved.push(...item.preserved)
     }
     for (const item of plan.files) {
-      if (item.mode === 'json') {
+      if (item.mode === 'json' && !item.keepLocal) {
         accumulateDiff(diff, computeDiff(item.localJson, item.incomingJson, { domain: plan.domain }))
       } else {
-        // 文件型条目：不存在 → 新增；字节相同 → 相同；否则覆盖
+        // 文件型条目：不存在 → 新增；字节相同 → 相同；
+        // merge-if-absent 且本地已有同名文件 → 保留本地（计入 same + keptLocal，不写盘）
         let localBytes: Buffer | null = null
         try {
           localBytes = fs.readFileSync(item.targetPath)
         } catch {
           localBytes = null
         }
-        if (localBytes === null) {
+        if (item.keepLocal) {
+          diff.counts.same++
+          diff.counts.keptLocal++
+          diff.keptLocal.push({
+            path: item.logical,
+            kind: 'same',
+            local: localBytes?.length,
+            incoming: item.incomingData.length
+          })
+        } else if (localBytes === null) {
           diff.counts.added++
           diff.added.push({ path: item.logical, kind: 'added', incoming: item.incomingData.length })
         } else if (localBytes.equals(item.incomingData)) {
@@ -309,6 +370,7 @@ export function inspectImport(input: PlanInput): InspectResult {
     totals.same += diff.counts.same
     totals.conflict += diff.counts.conflict
     totals.localOnly += diff.counts.localOnly
+    totals.keptLocal += diff.counts.keptLocal
     for (const conflict of diff.conflicts) {
       conflicts.push({ domain: plan.domain, path: conflict.path, local: conflict.local, incoming: conflict.incoming })
     }
@@ -346,6 +408,8 @@ export interface DomainApplyReport {
   strategy: MergeStrategy
   status: 'applied' | 'skipped'
   files: string[]
+  /** merge-if-absent 下因本地已有同名文件而保留本地、未写入的条目 */
+  keptFiles: string[]
   storeKeys: string[]
   preservedCredentials: string[]
   reason?: string
@@ -404,7 +468,6 @@ export function applyImport(input: ApplyInput): ApplyResult {
     return { ok: false, domains: [], error: errors.join('；') }
   }
 
-  const allowCredentials = manifest.domains.some((domain) => domain.id === 'credentials')
   const activePlans = plans.filter((plan) => !plan.skippedReason)
 
   // 写前快照
@@ -429,6 +492,7 @@ export function applyImport(input: ApplyInput): ApplyResult {
   }
 
   const reports: DomainApplyReport[] = []
+  let failure: ApplyResult | null = null
   try {
     for (const plan of plans) {
       const preserved = [
@@ -443,6 +507,7 @@ export function applyImport(input: ApplyInput): ApplyResult {
           strategy: plan.strategy,
           status: 'skipped',
           files: [],
+          keptFiles: [],
           storeKeys: [],
           preservedCredentials: [],
           reason: plan.skippedReason
@@ -451,7 +516,10 @@ export function applyImport(input: ApplyInput): ApplyResult {
       }
 
       const writtenFiles: string[] = []
+      const keptFiles: string[] = []
       const writtenKeys: string[] = []
+      // 凭据放行按「该条目自身所属域」判定，不看整包是否声明了 credentials 域
+      const allowCredentials = plan.domain === 'credentials'
 
       // 1) store 键（尽量走现有 setter）
       for (const item of plan.store) {
@@ -472,10 +540,20 @@ export function applyImport(input: ApplyInput): ApplyResult {
         if (blocked) {
           throw new Error(`拒绝写入黑名单路径（${blocked}）：${item.logical}`)
         }
+        // merge-if-absent 且本地已有同名文件 → 保留本地，不覆盖
+        if (item.keepLocal) {
+          keptFiles.push(item.logical)
+          continue
+        }
         let data: Buffer
         if (item.mode === 'json') {
           if (item.mergedJson === undefined) throw new Error(`条目无法合并：${item.logical}`)
-          data = serializeJson(item.mergedJson)
+          // Harness 配置走与设置界面一致的归一化，避免把不完整/脏字段写回去
+          const payload =
+            item.logical === 'home/.mir-harness/config.json'
+              ? normalizeHarnessConfig(item.mergedJson)
+              : item.mergedJson
+          data = serializeJson(payload)
         } else if (item.mode === 'substitute') {
           if (item.incomingJson !== undefined && !deepEqual(item.incomingJson, parseJsonBuffer(item.incomingData))) {
             data = serializeJson(item.incomingJson)
@@ -494,6 +572,7 @@ export function applyImport(input: ApplyInput): ApplyResult {
         strategy: plan.strategy,
         status: 'applied',
         files: writtenFiles,
+        keptFiles,
         storeKeys: writtenKeys,
         preservedCredentials: preserved
       })
@@ -509,7 +588,7 @@ export function applyImport(input: ApplyInput): ApplyResult {
         })
         rolledBack = true
       } catch (rollbackError) {
-        return {
+        failure = {
           ok: false,
           snapshotId,
           domains: reports,
@@ -518,9 +597,27 @@ export function applyImport(input: ApplyInput): ApplyResult {
         }
       }
     }
-    return { ok: false, snapshotId, domains: reports, error: message, rolledBack }
+    if (!failure) {
+      // 已回滚的失败导入不保留快照（否则白占配额）
+      if (rolledBack && snapshotId) {
+        try {
+          deleteSnapshot(input.roots.userData, snapshotId)
+        } catch {
+          // 删除快照失败不影响导入结果
+        }
+        snapshotId = undefined
+      }
+      failure = {
+        ok: false,
+        ...(snapshotId ? { snapshotId } : {}),
+        domains: reports,
+        error: message,
+        rolledBack
+      }
+    }
   }
 
+  // 无论成功还是失败，都按保留份数清理旧快照
   let prunedSnapshots: string[] | undefined
   try {
     prunedSnapshots = pruneSnapshots(
@@ -530,11 +627,15 @@ export function applyImport(input: ApplyInput): ApplyResult {
   } catch {
     prunedSnapshots = undefined
   }
+  const prunedPatch =
+    prunedSnapshots && prunedSnapshots.length > 0 ? { prunedSnapshots } : {}
+
+  if (failure) return { ...failure, ...prunedPatch }
 
   return {
     ok: true,
     ...(snapshotId ? { snapshotId } : {}),
     domains: reports,
-    ...(prunedSnapshots && prunedSnapshots.length > 0 ? { prunedSnapshots } : {})
+    ...prunedPatch
   }
 }

@@ -78,12 +78,13 @@ export async function unpackBuffer(buffer: Buffer, options: UnpackOptions = {}):
   }
   const manifest = validation.manifest
 
-  const allowCredentials = manifest.domains.some((domain) => domain.id === 'credentials')
   const entries: UnpackedEntry[] = []
   const byLogical = new Map<string, Buffer>()
 
   for (const entry of manifest.entries) {
-    const blocked = blacklistReason(entry.logical, { allowCredentials })
+    // 凭据黑名单的放行只看「该条目自身的域」，不看整包是否声明了 credentials 域
+    const entryAllowsCredentials = entry.domain === 'credentials'
+    const blocked = blacklistReason(entry.logical, { allowCredentials: entryAllowsCredentials })
     if (blocked) throw new Error(`包内含黑名单条目（${blocked}）：${entry.logical}`)
     const data = rawByLogical.get(entry.logical)
     if (!data) throw new Error(`包内缺少 manifest 声明的条目：${entry.logical}`)

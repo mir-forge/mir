@@ -28,7 +28,7 @@ import {
   type MergeStrategy,
   type MirpackRoots
 } from '../../shared/mirpack'
-import { buildPack, defaultPackFileName, domainSummaries, type PackContext } from './pack'
+import { buildPack, checkPackEncryption, defaultPackFileName, domainSummaries, type PackContext } from './pack'
 import { peekPackFile, unpackFile } from './unpack'
 import {
   applyImport,
@@ -64,6 +64,8 @@ export interface ExportResponse {
 export interface InspectRequest {
   filePath: string
   passphrase?: string
+  /** 可选：每域策略（传入后 skipped 域会在预检结果里如实标记） */
+  perDomain?: Record<string, MergeStrategy>
 }
 
 export interface InspectResponse extends InspectResult {
@@ -153,6 +155,15 @@ export function registerDataTransferIpc(): void {
 
   ipcMain.handle('dataTransfer:export', async (_e, request: ExportRequest = {}): Promise<ExportResponse> => {
     try {
+      // 弹保存框之前先做强制加密预校验，避免用户选完路径才报错
+      const encryptionError = checkPackEncryption({
+        preset: request.preset,
+        domains: request.domains,
+        includeCredentials: request.includeCredentials === true,
+        passphrase: request.passphrase
+      })
+      if (encryptionError) return { ok: false, error: encryptionError }
+
       const version = getMirVersion()
       const win = focusedWindow()
       const options: Electron.SaveDialogOptions = {
@@ -214,7 +225,7 @@ export function registerDataTransferIpc(): void {
         store: storeAdapter(),
         manifest: unpacked.manifest,
         entries: unpacked.entries,
-        perDomain: undefined
+        perDomain: request.perDomain
       })
       let fileBytes = 0
       try {
@@ -234,7 +245,7 @@ export function registerDataTransferIpc(): void {
         ok: false,
         errors: [String((error as Error)?.message ?? error)],
         domains: [],
-        totals: { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0 },
+        totals: { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0, keptLocal: 0 },
         conflicts: [],
         error: String((error as Error)?.message ?? error)
       }

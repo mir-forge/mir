@@ -225,7 +225,8 @@
                   {{ t('settingsV2.system.dt.import.diffSummary', {
                     added: d.diff.counts.added,
                     overwritten: d.diff.counts.overwritten,
-                    conflict: d.diff.counts.conflict
+                    conflict: d.diff.counts.conflict,
+                    kept: d.diff.counts.keptLocal
                   }) }}
                 </span>
               </button>
@@ -250,10 +251,19 @@
                 <p v-for="c in d.diff.conflicts" :key="c.path" class="dt-detail-line">{{ c.path }}</p>
               </template>
               <p v-else class="dt-hint">{{ t('settingsV2.system.dt.import.conflictsEmpty') }}</p>
+              <template v-if="d.diff.keptLocal.length > 0">
+                <p class="dt-detail-title">{{ t('settingsV2.system.dt.import.keptLocalTitle') }}</p>
+                <p v-for="k in d.diff.keptLocal" :key="k.path" class="dt-detail-line">
+                  {{ k.path }}
+                  <span class="dt-mark">{{ t('settingsV2.system.dt.import.keptLocalTag') }}</span>
+                </p>
+              </template>
               <p v-if="d.preservedCredentials.length > 0" class="dt-hint">
                 {{ t('settingsV2.system.dt.import.preservedCredentials', { count: d.preservedCredentials.length }) }}
               </p>
-              <p v-if="d.skippedReason" class="dt-hint">{{ t('settingsV2.system.dt.import.skipped') }}</p>
+              <p v-if="strategyFor(d.domain) === 'skip'" class="dt-hint">
+                {{ t('settingsV2.system.dt.import.skipped') }}
+              </p>
             </div>
           </div>
         </div>
@@ -361,8 +371,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { MergeStrategy, MirpackManifest } from '@shared/mirpack'
+import type { MergeStrategy } from '@shared/mirpack'
 import { useSettingsStore } from '../../stores/settings'
+import { useProjectStore } from '../../stores/projects'
+import { useBrowserStore } from '../../stores/browser'
+import { useBookmarkStore } from '../../stores/bookmarks'
+import { useBrowserHistoryStore } from '../../stores/browserHistory'
+import { useRemoteStore } from '../../stores/remote'
 import SettingSection from './ui/SettingSection.vue'
 import Icon from '../ui/Icon.vue'
 import {
@@ -381,153 +396,28 @@ import {
   type ExportRequestPayload
 } from './dataTransferUi'
 
-/* ── 主进程 API 的渲染层类型（preload 已暴露 dataTransfer，env.d.ts 未登记） ── */
+/* ── 主进程 API 类型：统一取 env.d.ts 里的全局声明（IPC 契约受 typecheck 保护） ── */
 
-interface DescribeDomain {
-  id: string
-  titleKey: string
-  defaultIncluded: boolean
-  sensitive: boolean
-  requiresRestart: boolean
-  source: string
-  forceEncryption: boolean
-}
-
-interface DescribePreset {
-  id: string
-  titleKey: string
-  domains: string[]
-  defaultIncluded: boolean
-}
-
-interface DescribeResult {
-  ok: boolean
-  ext: string
-  defaultPreset: string
-  domains: DescribeDomain[]
-  presets: DescribePreset[]
-  allDomains: string[]
-}
-
-interface ExportResponseView {
-  ok: boolean
-  canceled?: boolean
-  filePath?: string
-  bytes?: number
-  entries?: number
-  domains?: string[]
-  encrypted?: boolean
-  excluded?: number
-  redacted?: number
-  error?: string
-}
-
-interface PeekResult {
-  exists: boolean
-  bytes: number
-  encrypted: boolean
-}
-
-interface DiffItemView {
-  path: string
-  kind: string
-  local?: unknown
-  incoming?: unknown
-}
-
-interface DiffView {
-  counts: { added: number; overwritten: number; same: number; conflict: number; localOnly: number }
-  conflicts: DiffItemView[]
-  added: DiffItemView[]
-  overwritten: DiffItemView[]
-}
-
-interface DomainInspectView {
-  domain: string
-  title: string
-  strategy: MergeStrategy
-  entries: number
-  bytes: number
-  skippedReason?: string
-  diff: DiffView
-  preservedCredentials: string[]
-}
-
-interface InspectResponseView {
-  ok: boolean
-  errors: string[]
-  domains: DomainInspectView[]
-  totals: { added: number; overwritten: number; same: number; conflict: number; localOnly: number }
-  conflicts: Array<{ domain: string; path: string; local?: unknown; incoming?: unknown }>
-  filePath?: string
-  fileBytes?: number
-  encrypted?: boolean
-  manifest?: MirpackManifest
-  error?: string
-}
-
-interface ApplyDomainReportView {
-  domain: string
-  strategy: MergeStrategy
-  status: 'applied' | 'skipped'
-  files: string[]
-  storeKeys: string[]
-  preservedCredentials: string[]
-  reason?: string
-}
-
-interface ApplyResultView {
-  ok: boolean
-  snapshotId?: string
-  domains: ApplyDomainReportView[]
-  error?: string
-  rolledBack?: boolean
-  prunedSnapshots?: string[]
-}
-
-interface RollbackResultView {
-  ok: boolean
-  snapshotId: string
-  restoredFiles?: number
-  removedFiles?: number
-  restoredKeys?: number
-  removedKeys?: number
-  error?: string
-}
-
-interface SnapshotManifestView {
-  id: string
-  createdAt: string
-  appVersion?: string
-  files: Array<{ logical: string; existed: boolean; size?: number }>
-  storeKeys: Array<{ key: string; existed: boolean }>
-  source?: { preset?: string; appVersion?: string; createdAt?: string; domains?: string[] }
-  rolledBack?: boolean
-  rolledBackAt?: string
-}
-
-interface DataTransferApi {
-  describe(): Promise<DescribeResult>
-  exportPack(request: ExportRequestPayload): Promise<ExportResponseView>
-  pickImportFile(): Promise<string | null>
-  peek(filePath: string): Promise<PeekResult>
-  inspect(request: { filePath: string; passphrase?: string }): Promise<InspectResponseView>
-  apply(request: {
-    filePath: string
-    passphrase?: string
-    perDomain?: Record<string, MergeStrategy>
-  }): Promise<ApplyResultView>
-  rollback(request: { snapshotId: string }): Promise<RollbackResultView>
-  listSnapshots(): Promise<{ ok: boolean; snapshots: SnapshotManifestView[]; error?: string }>
-}
+type DescribeDomain = DataTransferDomainDescribe
+type DescribePreset = DataTransferDescribeResult['presets'][number]
+type DescribeResult = DataTransferDescribeResult
+type ExportResponseView = DataTransferExportResponse
+type InspectResponseView = DataTransferInspectResponse
+type ApplyResultView = DataTransferApplyResult
+type SnapshotManifestView = DataTransferSnapshot
 
 const MAX_VISIBLE_SNAPSHOTS = 5
 
 const { t, te, locale } = useI18n()
 const settingsStore = useSettingsStore()
+const projectStore = useProjectStore()
+const browserStore = useBrowserStore()
+const bookmarkStore = useBookmarkStore()
+const browserHistoryStore = useBrowserHistoryStore()
+const remoteStore = useRemoteStore()
 
 function dataTransferApi(): DataTransferApi {
-  const api = (window.electronAPI as unknown as { dataTransfer?: DataTransferApi }).dataTransfer
+  const api = window.electronAPI.dataTransfer
   if (!api) throw new Error('dataTransfer API 不可用')
   return api
 }
@@ -697,9 +587,12 @@ const confirmingSnapshotId = ref<string | null>(null)
 const importBusy = computed(() => inspecting.value || applying.value || rollingBackId.value !== null)
 const snapshots = computed(() => snapshotsAll.value.slice(0, MAX_VISIBLE_SNAPSHOTS))
 const inspectManifest = computed(() => inspectResult.value?.manifest)
-const inspectPackBytes = computed(() =>
-  (inspectManifest.value?.entries ?? []).reduce((sum, entry) => sum + (entry.size || 0), 0)
-)
+// 预检「体积」优先显示 .mirpack 文件本身的大小（主进程 peek/inspect 返回 fileBytes）
+const inspectPackBytes = computed(() => {
+  const fileBytes = inspectResult.value?.fileBytes
+  if (typeof fileBytes === 'number' && fileBytes > 0) return fileBytes
+  return (inspectManifest.value?.entries ?? []).reduce((sum, entry) => sum + (entry.size || 0), 0)
+})
 const inspectEncrypted = computed(() => {
   if (inspectResult.value?.encrypted !== undefined) return inspectResult.value.encrypted
   return inspectManifest.value?.encrypted === true
@@ -918,14 +811,33 @@ async function refreshSnapshots() {
   }
 }
 
-/** 导入 / 回滚可能改到 settings（主题、语言、代理…），重读一次让界面同步 */
+/**
+ * 导入 / 回滚后同步刷新渲染层状态：
+ * - settings（主题、语言、代理…）
+ * - projects / browser / bookmarks / browserHistory（都有 store.load 可重读）
+ * - remote.config（remoteStore 只在启动时取一次快照，这里直接补一次 remoteGetState）
+ * 其余运行态域（workspace / plugins 等）在注册表里标了 requiresRestart，UI 会提示重启。
+ */
 async function reloadSettings() {
+  const tasks: Array<Promise<unknown>> = [
+    settingsStore.load(),
+    projectStore.load(),
+    browserStore.load(),
+    bookmarkStore.load(),
+    browserHistoryStore.load()
+  ]
+  await Promise.allSettled(tasks)
   try {
-    await settingsStore.load()
     const nextLocale = settingsStore.settings.language
     if (nextLocale && nextLocale !== locale.value) locale.value = nextLocale
   } catch {
-    // 设置重读失败不影响导入结果本身
+    // 语言同步失败不影响导入结果本身
+  }
+  try {
+    const snap = await window.electronAPI.remoteGetState()
+    if (snap?.config) remoteStore.config = snap.config
+  } catch {
+    // 远程配置刷新失败不影响导入结果本身
   }
 }
 

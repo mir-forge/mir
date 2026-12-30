@@ -176,7 +176,9 @@ function collectFile(
     out.excluded.push({ domain: spec.id, path: logical, reason: '非法逻辑路径' })
     return
   }
-  const blocked = blacklistReason(logical, { allowCredentials: includeCredentials })
+  // 凭据黑名单放行只看「该域是不是 credentials」，不看整包是否选了凭据
+  const allowCredentials = spec.id === 'credentials' && includeCredentials
+  const blocked = blacklistReason(logical, { allowCredentials })
   if (blocked) {
     out.excluded.push({ domain: spec.id, path: logical, reason: blocked })
     return
@@ -372,9 +374,29 @@ export interface BuildPackResult {
 }
 
 /**
+ * 导出前的加密预校验（弹保存框前就能拦住）：
+ * 选了强制加密域（credentials）却没给口令 → 返回错误文案，否则返回 null。
+ */
+export function checkPackEncryption(options: BuildPackOptions): string | null {
+  const requested =
+    Array.isArray(options.domains) && options.domains.length > 0
+      ? [...options.domains]
+      : domainsForPreset(options.preset ?? DEFAULT_MIRPACK_PRESET)
+  if (options.includeCredentials && !requested.includes('credentials')) requested.push('credentials')
+  const selected = resolveSelectedDomains({ preset: options.preset, domains: requested })
+  const passphrase = typeof options.passphrase === 'string' ? options.passphrase : ''
+  if (requiresEncryption(selected) && !passphrase) {
+    return '导出凭据必须设置口令加密（未勾选「包含凭据」时才允许不加密）'
+  }
+  return null
+}
+
+/**
  * 打出一个完整的 `.mirpack`（tar.gz，传了口令则包一层加密容器）。
  */
 export async function buildPack(ctx: PackContext, options: BuildPackOptions = {}): Promise<BuildPackResult> {
+  const encryptionError = checkPackEncryption(options)
+  if (encryptionError) throw new Error(encryptionError)
   const requested =
     Array.isArray(options.domains) && options.domains.length > 0
       ? [...options.domains]
@@ -383,9 +405,6 @@ export async function buildPack(ctx: PackContext, options: BuildPackOptions = {}
   const selected = resolveSelectedDomains({ preset: options.preset, domains: requested })
 
   const passphrase = typeof options.passphrase === 'string' ? options.passphrase : ''
-  if (requiresEncryption(selected) && !passphrase) {
-    throw new Error('导出凭据必须设置口令加密（未勾选「包含凭据」时才允许不加密）')
-  }
 
   const collected = collectDomainEntries(ctx, selected, {
     includeCredentials: selected.includes('credentials')

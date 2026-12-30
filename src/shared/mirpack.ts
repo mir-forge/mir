@@ -221,7 +221,8 @@ export const MIRPACK_DOMAINS: MirpackDomainSpec[] = [
     storeKeys: ['acp'],
     files: [],
     credentialPaths: ['agents[].env', 'mcpServers[].env'],
-    arrayIdKeys: { agents: 'id', mcpServers: 'name' },
+    // mcpServers 的真实 identity 是 id（normalizeMcpServer 按 id 去重且要求 id 必填）
+    arrayIdKeys: { agents: 'id', mcpServers: 'id' },
     defaultStrategy: 'merge-if-absent'
   },
   {
@@ -229,7 +230,8 @@ export const MIRPACK_DOMAINS: MirpackDomainSpec[] = [
     titleKey: 'dataTransfer.domain.remote',
     defaultIncluded: true,
     sensitive: false,
-    requiresRestart: false,
+    // 渲染层 remoteStore 只在启动时读一次快照（无 store.load 可重读），需要重启才完全生效
+    requiresRestart: true,
     source: 'mir-state.json#remote.config',
     storeKeys: ['remote.config'],
     files: [],
@@ -351,7 +353,8 @@ export const MIRPACK_DOMAINS: MirpackDomainSpec[] = [
     titleKey: 'dataTransfer.domain.workspace',
     defaultIncluded: false,
     sensitive: false,
-    requiresRestart: false,
+    // 标签页 / 分屏树 / 终端会话是运行态数据，不支持导入后热重载
+    requiresRestart: true,
     source: 'mir-state.json#tabs,paneTrees,tabGroups,layout,recentProjects,recentFiles,terminalSessions',
     storeKeys: ['tabs', 'paneTrees', 'tabGroups', 'layout', 'recentProjects', 'recentFiles', 'terminalSessions'],
     files: [],
@@ -364,7 +367,8 @@ export const MIRPACK_DOMAINS: MirpackDomainSpec[] = [
     titleKey: 'dataTransfer.domain.plugins',
     defaultIncluded: true,
     sensitive: false,
-    requiresRestart: false,
+    // 插件启用状态变化后渲染层插件注册表不会热重载，需要重启
+    requiresRestart: true,
     source: 'mir-state.json#plugins（仅启用状态，不含 node_modules）',
     storeKeys: ['plugins'],
     files: [],
@@ -555,6 +559,24 @@ export function isSafeLogicalPath(logical: string): boolean {
 /** store 域在包内的逻辑路径（`userData/state/<domain>.json`） */
 export function stateEntryLogical(domain: MirpackDomain | string): string {
   return `userData/state/${domain}.json`
+}
+
+/**
+ * 逻辑路径是否属于该数据域的合法来源：
+ * 要么等于该域的 state entry（`userData/state/<domain>.json`），
+ * 要么落在该域 `spec.files` 声明的某个 root/path 前缀下。
+ *
+ * 用于拦截「把 schedules.json 标成 memory 域」这类跨域伪装（会绕过该域的合并与凭据保留）。
+ */
+export function isLogicalAllowedForDomain(domain: MirpackDomain | string, logical: string): boolean {
+  const spec = getDomainSpec(domain)
+  if (!spec) return false
+  if (logical === stateEntryLogical(spec.id)) return true
+  for (const source of spec.files) {
+    const prefix = `${source.root}/${source.path}`
+    if (logical === prefix || logical.startsWith(`${prefix}/`)) return true
+  }
+  return false
 }
 
 /** 逻辑路径 → 本机绝对路径；非法路径返回 null */
@@ -1065,10 +1087,20 @@ export interface MirpackDiffItem {
 }
 
 export interface MirpackDiff {
-  counts: { added: number; overwritten: number; same: number; conflict: number; localOnly: number }
+  counts: {
+    added: number
+    overwritten: number
+    same: number
+    conflict: number
+    localOnly: number
+    /** 其中「merge-if-absent 且本地已有同名文件 → 保留本地不覆盖」的条目数（同时计入 same） */
+    keptLocal: number
+  }
   conflicts: MirpackDiffItem[]
   added: MirpackDiffItem[]
   overwritten: MirpackDiffItem[]
+  /** 保留本地的条目明细（kind 恒为 same） */
+  keptLocal: MirpackDiffItem[]
 }
 
 export interface DiffOptions {
@@ -1195,7 +1227,7 @@ export function computeDiff(
   incomingValue: unknown,
   options: DiffOptions & { domain?: string } = {}
 ): MirpackDiff {
-  const counts = { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0 }
+  const counts = { added: 0, overwritten: 0, same: 0, conflict: 0, localOnly: 0, keptLocal: 0 }
   const out = {
     added: [] as MirpackDiffItem[],
     overwritten: [] as MirpackDiffItem[],
@@ -1208,7 +1240,8 @@ export function computeDiff(
     counts,
     conflicts: out.conflicts.slice(0, limit),
     added: out.added.slice(0, limit),
-    overwritten: out.overwritten.slice(0, limit)
+    overwritten: out.overwritten.slice(0, limit),
+    keptLocal: []
   }
 }
 
@@ -1314,6 +1347,12 @@ export function validateManifest(raw: unknown): ManifestValidationResult {
     seen.add(logical)
     const domain = String(item.domain ?? '')
     if (!getDomainSpec(domain)) return { ok: false, error: `manifest.entries 含未知数据域：${domain}` }
+    if (!isLogicalAllowedForDomain(domain, logical)) {
+      return {
+        ok: false,
+        error: `manifest.entries 的条目不属于所声明的数据域（${domain}）：${logical}`
+      }
+    }
     const sha256 = String(item.sha256 ?? '')
     if (!/^[0-9a-f]{64}$/.test(sha256)) {
       return { ok: false, error: `manifest.entries 的 sha256 非法：${logical}` }

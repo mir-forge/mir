@@ -545,6 +545,140 @@ interface ElectronAPI {
   onResourcesStorageProgress: (
     cb: (progress: import('@shared/resources').StorageProgress) => void
   ) => () => void
+
+  // 数据导入导出（.mirpack）— 类型与 preload 保持一致
+  dataTransfer: DataTransferApi
+}
+
+/* ── 数据导入导出（.mirpack） ── */
+
+interface DataTransferDomainDescribe {
+  id: string
+  titleKey: string
+  defaultIncluded: boolean
+  sensitive: boolean
+  requiresRestart: boolean
+  source: string
+  forceEncryption: boolean
+}
+
+interface DataTransferDescribeResult {
+  ok: boolean
+  ext: string
+  defaultPreset: string
+  domains: DataTransferDomainDescribe[]
+  presets: Array<{ id: string; titleKey: string; domains: string[]; defaultIncluded: boolean }>
+  allDomains: string[]
+}
+
+interface DataTransferExportRequest {
+  preset?: string
+  domains?: string[]
+  includeCredentials?: boolean
+  passphrase?: string
+}
+
+interface DataTransferExportResponse {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  bytes?: number
+  entries?: number
+  domains?: string[]
+  encrypted?: boolean
+  excluded?: number
+  redacted?: number
+  error?: string
+}
+
+interface DataTransferPeekResult {
+  exists: boolean
+  bytes: number
+  encrypted: boolean
+}
+
+interface DataTransferDomainInspect {
+  domain: string
+  title: string
+  strategy: import('@shared/mirpack').MergeStrategy
+  entries: number
+  bytes: number
+  skippedReason?: string
+  diff: import('@shared/mirpack').MirpackDiff
+  preservedCredentials: string[]
+}
+
+interface DataTransferInspectResponse {
+  ok: boolean
+  errors: string[]
+  domains: DataTransferDomainInspect[]
+  totals: import('@shared/mirpack').MirpackDiff['counts']
+  conflicts: Array<{ domain: string; path: string; local?: unknown; incoming?: unknown }>
+  filePath?: string
+  fileBytes?: number
+  encrypted?: boolean
+  manifest?: import('@shared/mirpack').MirpackManifest
+  error?: string
+}
+
+interface DataTransferApplyDomainReport {
+  domain: string
+  strategy: import('@shared/mirpack').MergeStrategy
+  status: 'applied' | 'skipped'
+  files: string[]
+  keptFiles: string[]
+  storeKeys: string[]
+  preservedCredentials: string[]
+  reason?: string
+}
+
+interface DataTransferApplyResult {
+  ok: boolean
+  snapshotId?: string
+  domains: DataTransferApplyDomainReport[]
+  error?: string
+  rolledBack?: boolean
+  prunedSnapshots?: string[]
+}
+
+interface DataTransferRollbackResult {
+  ok: boolean
+  snapshotId: string
+  restoredFiles?: number
+  removedFiles?: number
+  restoredKeys?: number
+  removedKeys?: number
+  error?: string
+}
+
+interface DataTransferSnapshot {
+  id: string
+  createdAt: string
+  appVersion?: string
+  files: Array<{ logical: string; existed: boolean; size?: number }>
+  storeKeys: Array<{ key: string; existed: boolean }>
+  source?: { preset?: string; appVersion?: string; createdAt?: string; domains?: string[] }
+  rolledBack?: boolean
+  rolledBackAt?: string
+}
+
+interface DataTransferApi {
+  describe: () => Promise<DataTransferDescribeResult>
+  exportPack: (request: DataTransferExportRequest) => Promise<DataTransferExportResponse>
+  pickImportFile: () => Promise<string | null>
+  peek: (filePath: string) => Promise<DataTransferPeekResult>
+  inspect: (request: {
+    filePath: string
+    passphrase?: string
+    perDomain?: Record<string, import('@shared/mirpack').MergeStrategy>
+  }) => Promise<DataTransferInspectResponse>
+  apply: (request: {
+    filePath: string
+    passphrase?: string
+    perDomain?: Record<string, import('@shared/mirpack').MergeStrategy>
+  }) => Promise<DataTransferApplyResult>
+  rollback: (request: { snapshotId: string }) => Promise<DataTransferRollbackResult>
+  listSnapshots: () => Promise<{ ok: boolean; snapshots: DataTransferSnapshot[]; error?: string }>
 }
 
 interface PathMentionEntry {
