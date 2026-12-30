@@ -104,6 +104,7 @@ try {
       `export * from ${JSON.stringify(join(root, 'src/main/dataTransfer/unpack.ts'))}`,
       `export * from ${JSON.stringify(join(root, 'src/main/dataTransfer/snapshot.ts'))}`,
       `export * from ${JSON.stringify(join(root, 'src/main/dataTransfer/apply.ts'))}`,
+      `export * from ${JSON.stringify(join(root, 'src/renderer/src/components/settings/dataTransferUi.ts'))}`,
       ''
     ].join('\n')
   )
@@ -153,7 +154,19 @@ try {
     listSnapshots,
     pruneSnapshots,
     inspectImport,
-    applyImport
+    applyImport,
+    validateExportForm,
+    buildExportRequest,
+    initialCustomDomains,
+    defaultStrategyMap,
+    buildPerDomain,
+    allDomainsSkipped,
+    countAppliedEntries,
+    pickRestartDomains,
+    formatBytes,
+    formatLocalTime,
+    STRATEGY_OPTIONS,
+    DEFAULT_MERGE_STRATEGY
   } = M
 
   // -------------------------------------------------------------------------
@@ -1186,6 +1199,107 @@ try {
     )
     rmSync(join(targetUserData, 'plugin-data/mir-note/node_modules'), { recursive: true, force: true })
     rmSync(join(targetUserData, 'plugin-data/mir-note/secret-token.json'), { force: true })
+  })
+
+  // -------------------------------------------------------------------------
+  console.log('\n[11] UI 纯函数（导出表单校验 / 请求拼装 / 策略与计数）')
+  // -------------------------------------------------------------------------
+
+  await check('validateExportForm：自定义空选 / 凭据缺口令 / 口令不一致', () => {
+    const base = { preset: 'custom', selectedDomains: ['settings'], includeCredentials: false, passphrase: '', passphraseRepeat: '' }
+    assertEqual(validateExportForm(base), null, '合法自定义表单')
+    assertEqual(validateExportForm({ ...base, selectedDomains: [] }), 'no-domains')
+    assertEqual(validateExportForm({ ...base, includeCredentials: true }), 'passphrase-required')
+    assertEqual(
+      validateExportForm({ ...base, includeCredentials: true, passphrase: 'a', passphraseRepeat: 'b' }),
+      'passphrase-mismatch'
+    )
+    assertEqual(
+      validateExportForm({ ...base, includeCredentials: true, passphrase: 'a', passphraseRepeat: 'a' }),
+      null,
+      '口令一致应通过'
+    )
+    // 非自定义预设不看 domains
+    assertEqual(validateExportForm({ ...base, preset: 'knowledge', selectedDomains: [] }), null)
+  })
+
+  await check('buildExportRequest：自定义才带 domains，含凭据才带口令', () => {
+    const custom = buildExportRequest({
+      preset: 'custom',
+      selectedDomains: ['settings', 'memory'],
+      includeCredentials: true,
+      passphrase: 'pw',
+      passphraseRepeat: 'pw'
+    })
+    assertEqual(custom, {
+      preset: 'custom',
+      includeCredentials: true,
+      domains: ['settings', 'memory'],
+      passphrase: 'pw'
+    })
+    const presetOnly = buildExportRequest({
+      preset: 'knowledge',
+      selectedDomains: ['settings'],
+      includeCredentials: false,
+      passphrase: '',
+      passphraseRepeat: ''
+    })
+    assertEqual(presetOnly, { preset: 'knowledge', includeCredentials: false })
+    assert(!('domains' in presetOnly), '非自定义预设不应带 domains')
+    assert(!('passphrase' in presetOnly), '未勾凭据不应带口令')
+  })
+
+  await check('initialCustomDomains：沿用上一个预设，拿不到回退 defaultIncluded', () => {
+    const presets = [
+      { id: 'config', domains: ['settings', 'models'] },
+      { id: 'custom', domains: [] }
+    ]
+    assertEqual(initialCustomDomains(presets, 'config', ['plugins']), ['settings', 'models'])
+    assertEqual(initialCustomDomains(presets, 'custom', ['plugins']), ['plugins'])
+    assertEqual(initialCustomDomains(presets, 'unknown', ['plugins']), ['plugins'])
+  })
+
+  await check('defaultStrategyMap / buildPerDomain / allDomainsSkipped', () => {
+    const map = defaultStrategyMap(['settings', 'memory'])
+    assertEqual(map, { settings: DEFAULT_MERGE_STRATEGY, memory: DEFAULT_MERGE_STRATEGY })
+    assertEqual(DEFAULT_MERGE_STRATEGY, 'merge-if-absent', '默认应为仅补缺失')
+    assertEqual(STRATEGY_OPTIONS, ['replace', 'merge-if-absent', 'skip'], '策略顺序：覆盖 / 仅补缺失 / 跳过')
+    // 只保留包内出现的域，非法值兜底成默认
+    assertEqual(buildPerDomain(['settings', 'memory'], { settings: 'replace', other: 'skip', memory: 'bogus' }), {
+      settings: 'replace',
+      memory: 'merge-if-absent'
+    })
+    assertEqual(allDomainsSkipped(['settings', 'memory'], { settings: 'skip', memory: 'skip' }), true)
+    assertEqual(allDomainsSkipped(['settings', 'memory'], { settings: 'skip', memory: 'replace' }), false)
+    assertEqual(allDomainsSkipped([], {}), false, '空域列表不应算全部跳过')
+  })
+
+  await check('countAppliedEntries / pickRestartDomains', () => {
+    const applied = countAppliedEntries([
+      { status: 'applied', files: ['a', 'b'], storeKeys: ['settings'] },
+      { status: 'skipped', files: ['c'], storeKeys: ['x'] },
+      { status: 'applied', files: [], storeKeys: ['acp', 'remote.config'] }
+    ])
+    assertEqual(applied, 5, '只统计 applied 域的 files + storeKeys')
+    assertEqual(countAppliedEntries([]), 0)
+    assertEqual(pickRestartDomains(['settings', 'models', 'agents'], new Set(['models', 'agents', 'browser'])), [
+      'models',
+      'agents'
+    ])
+    assertEqual(pickRestartDomains([], new Set(['models'])), [])
+  })
+
+  await check('formatBytes / formatLocalTime', () => {
+    assertEqual(formatBytes(0), '0 B')
+    assertEqual(formatBytes(512), '512 B')
+    assertEqual(formatBytes(1024), '1.0 KB')
+    assertEqual(formatBytes(1024 * 1024 * 3.5), '3.5 MB')
+    assertEqual(formatBytes(1024 * 1024 * 200), '200 MB')
+    assertEqual(formatBytes(Number.NaN), '0 B')
+    const stamp = formatLocalTime(new Date(2026, 11, 30, 9, 5, 0).toISOString())
+    assertEqual(stamp, '2026-12-30 09:05')
+    assertEqual(formatLocalTime(''), '—')
+    assertEqual(formatLocalTime('not-a-date'), 'not-a-date')
   })
 } finally {
   try {

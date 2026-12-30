@@ -1640,7 +1640,11 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     titleKey: 'settingsV2.system.backupTitle',
     descKey: 'settingsV2.system.backupSubtitle',
     control: 'link',
-    keywords: ['export', 'import', 'backup', 'json', 'daochu', 'daoru', 'beifen', 'dc', 'dr', '导出', '导入', '备份', '迁移']
+    keywords: [
+      'export', 'import', 'backup', 'mirpack', 'snapshot', 'rollback', 'data',
+      'daochu', 'daoru', 'beifen', 'shuju', 'kuaizhao', 'huigun', 'dc', 'dr',
+      '导出', '导入', '备份', '迁移', '数据', '数据包', '快照', '回滚', '撤销'
+    ]
   },
   {
     id: 'system.resources',
