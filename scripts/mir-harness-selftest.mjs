@@ -634,6 +634,37 @@ async function main() {
     check('收到 ≥2 个 agent_message_chunk', textChunks.length >= 2, `got ${textChunks.length}`)
     checkEqual('拼接文本 === "Hello from fake model."', agent.client.text(), 'Hello from fake model.')
 
+    /* ------------- 3b. 分支会话工作规范提示词（回归锁死） ------------- */
+    section('3b. 分支会话工作规范提示词（不依赖 mir_task_dispatch 可见性）')
+    // session/new 传 mcpServers: [] → 角色回退 assistant-branch；此时会话没有 mir_remember /
+    // mir_task_dispatch 等 MCP 工具（hasMemory=false、hasDispatch=false）。提示词仍必须注入
+    // 「分支会话工作规范」——mir_task_dispatch 已对分支 / Worker 隐藏，若仍以 hasDispatch 作为
+    // 注入条件，分支规范会整体丢失（回归）。
+    const branchPromptReq = fakeLlm.requests.find((entry) => entry.scenario === 'default')
+    const branchSystemPrompt = userTextOf(branchPromptReq?.body?.messages?.[0])
+    check(
+      '假 LLM 收到的 system prompt 含「【Mirai 分支会话工作规范】」',
+      branchSystemPrompt.includes('【Mirai 分支会话工作规范】'),
+      `system prompt 长度=${branchSystemPrompt.length}，片段=${JSON.stringify(branchSystemPrompt.slice(0, 200))}`
+    )
+    check(
+      '分支规范含「严禁再把任务转包/派发给其他 Agent」',
+      branchSystemPrompt.includes('严禁再把任务转包/派发给其他 Agent'),
+      `system prompt 片段=${JSON.stringify(branchSystemPrompt.slice(0, 400))}`
+    )
+    check(
+      '分支规范含只读工具边界说明（mir_task 仅只读 / 不可派发派生 / mir_schedule 仅只读）',
+      branchSystemPrompt.includes('分支 / Worker 会话的 `mir_task` 仅只读') &&
+        branchSystemPrompt.includes('不能创建 / 修改任务，也不能派发 / 派生新会话') &&
+        branchSystemPrompt.includes('`mir_schedule` 仅只读'),
+      `system prompt 片段=${JSON.stringify(branchSystemPrompt.slice(0, 600))}`
+    )
+    check(
+      '无记忆工具的分支会话不注入记忆规范（不谎称拥有 mir_remember 能力）',
+      !branchSystemPrompt.includes('你拥有跨会话长期记忆能力'),
+      `system prompt 片段=${JSON.stringify(branchSystemPrompt.slice(0, 400))}`
+    )
+
     const usageUpdates = agent.client.ofKind('usage_update')
     const usageUpdate = usageUpdates[usageUpdates.length - 1]?.update
     check(

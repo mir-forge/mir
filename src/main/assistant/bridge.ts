@@ -337,6 +337,19 @@ const BRANCH_READONLY_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
   ['mir_task', new Set(['list', 'get', 'history'])]
 ])
 
+/**
+ * 非主会话（分支会话 + Worker）通用的 action 级只读白名单。
+ *
+ * mir_schedule 的 create / update / delete / trigger 带 prompt / targetAgentId / targetCwd，
+ * 等于「定时唤醒 / 派生 Agent」的间接派发通道：非主会话一律只读（list / webhook_info），
+ * 定时任务的增删改与触发唯一收口在 Mirai 主会话（主会话同样只放行 list / webhook_info）。
+ * 可见性收窄（toolsForRole → narrowDescriptorForBranch / narrowDescriptorForWorker）与
+ * /call 服务端准入（branchToolDenialReason / workerToolDenialReason）双保险，共用本表。
+ */
+const NON_MAIN_READONLY_TOOL_ACTIONS = new Map<string, ReadonlySet<string>>([
+  ['mir_schedule', new Set(['list', 'webhook_info'])]
+])
+
 /** 混合工具统一用 `action` 字段区分子操作 */
 const ACTION_ARG_KEY = 'action'
 
@@ -345,7 +358,11 @@ function mainAllowedActions(toolName: string): ReadonlySet<string> | undefined {
 }
 
 function branchAllowedActions(toolName: string): ReadonlySet<string> | undefined {
-  return BRANCH_READONLY_TOOL_ACTIONS.get(toolName)
+  return BRANCH_READONLY_TOOL_ACTIONS.get(toolName) ?? NON_MAIN_READONLY_TOOL_ACTIONS.get(toolName)
+}
+
+function workerAllowedActions(toolName: string): ReadonlySet<string> | undefined {
+  return NON_MAIN_READONLY_TOOL_ACTIONS.get(toolName)
 }
 
 /** 主会话是否能看到该工具（工具级可见性，不含 action 细粒度） */
@@ -375,7 +392,8 @@ function mainToolDenialReason(toolName: string, args: Record<string, unknown>): 
  * 分支会话（assistant-branch）工具调用准入判定（/call 服务端强校验用）。
  * 返回 null 表示允许；否则返回可读拒绝原因。
  * - 派发 / 派生类工具（WORKER_DISALLOWED_TOOLS）一律拒绝；
- * - mir_task 等混合工具按 BRANCH_READONLY_TOOL_ACTIONS 只放行只读 action。
+ * - 混合工具按 BRANCH_READONLY_TOOL_ACTIONS（mir_task）+ NON_MAIN_READONLY_TOOL_ACTIONS
+ *   （mir_schedule）只放行只读 action。
  */
 function branchToolDenialReason(toolName: string, args: Record<string, unknown>): string | null {
   if (WORKER_DISALLOWED_TOOLS.has(toolName)) {
@@ -385,7 +403,29 @@ function branchToolDenialReason(toolName: string, args: Record<string, unknown>)
   if (allowedActions) {
     const action = strArg(args, ACTION_ARG_KEY)
     if (!allowedActions.has(action)) {
-      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对分支会话开放（分支会话仅允许只读：${[...allowedActions].join(' / ')}）。需要创建或修改任务请交由 Mirai 主会话处理。`
+      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对分支会话开放（分支会话仅允许只读：${[...allowedActions].join(' / ')}）。写操作 / 派发 / 定时任务编排请交由 Mirai 主会话处理。`
+    }
+  }
+  return null
+}
+
+/**
+ * Worker 会话工具调用准入判定（/call 服务端强校验用）。
+ * 返回 null 表示允许；否则返回可读拒绝原因。
+ * - 派发 / 派生类工具（WORKER_DISALLOWED_TOOLS）一律拒绝；
+ * - mir_schedule 等混合工具按 NON_MAIN_READONLY_TOOL_ACTIONS 只放行只读 action
+ *   （create / update / delete / trigger 可借 prompt / targetAgentId 间接唤醒或派生 Agent）。
+ * Worker 的 mir_task 写权限保留（需要更新自己任务的状态与 checklist）。
+ */
+function workerToolDenialReason(toolName: string, args: Record<string, unknown>): string | null {
+  if (WORKER_DISALLOWED_TOOLS.has(toolName)) {
+    return `工具 ${toolName} 仅限 Mirai 主会话编排使用，当前分支/Worker 会话不可调用。`
+  }
+  const allowedActions = workerAllowedActions(toolName)
+  if (allowedActions) {
+    const action = strArg(args, ACTION_ARG_KEY)
+    if (!allowedActions.has(action)) {
+      return `工具 ${toolName} 的 action="${action || '(空)'}" 未对 Worker 会话开放（Worker 会话仅允许只读：${[...allowedActions].join(' / ')}）。定时任务的创建 / 修改 / 触发仅限 Mirai 主会话处理。`
     }
   }
   return null
@@ -475,11 +515,18 @@ function narrowDescriptorForMain(tool: ToolDescriptor): ToolDescriptor {
   return narrowActionDescriptor(tool, allowedActions, '主会话', overrideNote)
 }
 
-/** 收窄混合工具下发给分支会话的 inputSchema：写 action 对模型不可见（Worker 不经过这里） */
+/** 收窄混合工具下发给分支会话的 inputSchema：写 action 对模型不可见（mir_task + 非主会话只读表） */
 function narrowDescriptorForBranch(tool: ToolDescriptor): ToolDescriptor {
   const allowedActions = branchAllowedActions(tool.name)
   if (!allowedActions) return tool
   return narrowActionDescriptor(tool, allowedActions, '分支会话')
+}
+
+/** 收窄混合工具下发给 Worker 会话的 inputSchema：非主会话只读表内的写 action 对模型不可见 */
+function narrowDescriptorForWorker(tool: ToolDescriptor): ToolDescriptor {
+  const allowedActions = workerAllowedActions(tool.name)
+  if (!allowedActions) return tool
+  return narrowActionDescriptor(tool, allowedActions, 'Worker 会话')
 }
 
 function toolsForRole(role: string): ToolDescriptor[] {
@@ -492,7 +539,9 @@ function toolsForRole(role: string): ToolDescriptor[] {
       .map((t) => narrowDescriptorForBranch(t))
   }
   if (role === 'worker') {
-    return allTools().filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
+    return allTools()
+      .filter((t) => !WORKER_DISALLOWED_TOOLS.has(t.name))
+      .map((t) => narrowDescriptorForWorker(t))
   }
   return allTools()
 }
@@ -517,7 +566,11 @@ export function auditMainToolClassification(): {
     (name) => !registered.has(name)
   )
   const unknownActions: string[] = []
-  for (const [toolName, actions] of [...MAIN_ALLOWED_TOOL_ACTIONS, ...BRANCH_READONLY_TOOL_ACTIONS]) {
+  for (const [toolName, actions] of [
+    ...MAIN_ALLOWED_TOOL_ACTIONS,
+    ...BRANCH_READONLY_TOOL_ACTIONS,
+    ...NON_MAIN_READONLY_TOOL_ACTIONS
+  ]) {
     const tool = allTools().find((t) => t.name === toolName)
     if (!tool) continue
     const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>
@@ -3753,9 +3806,7 @@ export async function ensureAssistantBridge(): Promise<void> {
                 ? mainToolDenialReason(toolName, callArgs)
                 : callerRole === 'assistant-branch'
                   ? branchToolDenialReason(toolName, callArgs)
-                  : WORKER_DISALLOWED_TOOLS.has(toolName)
-                    ? `工具 ${toolName} 仅限 Mirai 主会话编排使用，当前分支/Worker 会话不可调用。`
-                    : null
+                  : workerToolDenialReason(toolName, callArgs)
             if (denial) {
               res.writeHead(200, { 'content-type': 'application/json' })
               res.end(JSON.stringify({ ok: true, data: errText(denial) }))

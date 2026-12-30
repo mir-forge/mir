@@ -11,7 +11,9 @@
  * 2. 白名单外工具对主会话既不可见也不可调用（哪怕模型幻觉出工具名）；
  * 3. 分支会话 / Worker 的边界：派发 / 派生类工具（mir_task_dispatch / mir_worktree / mir_ask_agent /
  *    mir_spawn_agent）对两者既不可见也不可调用；分支会话的 mir_task 只读（写 action 一律拒绝），
- *    Worker 的 mir_task 写权限保留；只读会话历史工具（mir_read_agent / mir_history_* / mir_acp_history）保留。
+ *    Worker 的 mir_task 写权限保留；mir_schedule（间接派发通道）对分支 / Worker 一律只读
+ *    （list / webhook_info），create / update / delete / trigger 服务端拒绝；
+ *    只读会话历史工具（mir_read_agent / mir_history_* / mir_acp_history）保留。
  *
  * 另含「新增工具必须显式分类」审计：新增桥工具若忘记分类，本自测直接失败。
  *
@@ -484,14 +486,15 @@ for (const n of DISPATCH_DENIED_TOOLS) {
 check('Worker 不可见 mir_task_dispatch（编排工具仅主会话）', !workerNames.includes('mir_task_dispatch'))
 check('Worker 不可见 mir_worktree（编排工具仅主会话）', !workerNames.includes('mir_worktree'))
 
-/* Worker 侧 schema / 描述必须与全量逐字一致（收窄绝不能外溢） */
+/* Worker 侧 schema / 描述必须与全量逐字一致（收窄绝不能外溢；mir_schedule 例外——它对非主会话统一只读收窄，见 6g） */
 const narrowedSet = new Set(narrowedTools)
 const workerDiff = workerTools.filter((t) => {
+  if (t.name === 'mir_schedule') return false
   const f = fullTools.find((x) => x.name === t.name)
   return !f || JSON.stringify(f) !== JSON.stringify(t)
 })
-check('Worker 清单与全量逐字一致（收窄未外溢）', workerDiff.length === 0, JSON.stringify(workerDiff.map((t) => t.name)))
-for (const name of narrowedTools.filter((n) => workerNames.includes(n))) {
+check('Worker 清单与全量逐字一致（收窄未外溢，mir_schedule 除外）', workerDiff.length === 0, JSON.stringify(workerDiff.map((t) => t.name)))
+for (const name of narrowedTools.filter((n) => workerNames.includes(n) && n !== 'mir_schedule')) {
   const w = workerTools.find((t) => t.name === name)
   const f = fullTools.find((t) => t.name === name)
   check(`Worker ${name} action enum 未收窄`, JSON.stringify(w.inputSchema.properties.action.enum) === JSON.stringify(f.inputSchema.properties.action.enum))
@@ -673,6 +676,92 @@ for (const [action, args] of [
     String(r.text).slice(0, 200)
   )
   console.log(`      -> ${String(r.text).slice(0, 130)}`)
+}
+
+console.log('\n================ 6g. 非主会话（分支 / Worker）：mir_schedule 只读（间接派发通道收口） ================')
+const SCHEDULE_READONLY = ['list', 'webhook_info']
+const SCHEDULE_WRITE = ['create', 'update', 'delete', 'trigger']
+const fullScheduleTool = fullTools.find((t) => t.name === 'mir_schedule')
+const branchScheduleTool = branchByName.get('mir_schedule')
+const workerScheduleTool = workerByName.get('mir_schedule')
+check('分支会话仍可见 mir_schedule（只读）', Boolean(branchScheduleTool))
+check('Worker 仍可见 mir_schedule（只读）', Boolean(workerScheduleTool))
+for (const [roleLabel, tool] of [
+  ['分支会话', branchScheduleTool],
+  ['Worker 会话', workerScheduleTool]
+]) {
+  check(
+    `${roleLabel} mir_schedule action enum 收窄为 list / webhook_info`,
+    JSON.stringify(tool?.inputSchema?.properties?.action?.enum) === JSON.stringify(SCHEDULE_READONLY),
+    JSON.stringify(tool?.inputSchema?.properties?.action?.enum)
+  )
+  check(
+    `${roleLabel} mir_schedule 描述含「【${roleLabel}可用 action】」说明`,
+    String(tool?.description ?? '').includes(`【${roleLabel}可用 action】`),
+    String(tool?.description ?? '').slice(-160)
+  )
+}
+check(
+  '全量 mir_schedule 保留 6 个 action 且无角色限制说明',
+  JSON.stringify(fullScheduleTool?.inputSchema?.properties?.action?.enum) ===
+    JSON.stringify(['list', 'create', 'update', 'delete', 'trigger', 'webhook_info']) &&
+    !fullScheduleTool.description.includes('【分支会话可用 action】') &&
+    !fullScheduleTool.description.includes('【Worker 会话可用 action】') &&
+    !fullScheduleTool.description.includes('【主会话可用 action】'),
+  JSON.stringify(fullScheduleTool?.inputSchema?.properties?.action?.enum)
+)
+for (const role of ['assistant-branch', 'worker']) {
+  const roleLabel = role === 'assistant-branch' ? '分支会话' : 'Worker 会话'
+  const denyMark = role === 'assistant-branch' ? '未对分支会话开放' : '未对 Worker 会话开放'
+  for (const action of SCHEDULE_WRITE) {
+    const args =
+      action === 'create'
+        ? {
+            action,
+            name: 'selftest-should-be-denied',
+            kind: 'interval',
+            intervalMs: 60000,
+            prompt: 'x',
+            targetAgentId: 'mir-harness',
+            targetCwd: tmpdir()
+          }
+        : action === 'update'
+          ? { action, id: 'selftest-no-such-schedule', prompt: 'x', targetAgentId: 'mir-harness', targetCwd: tmpdir() }
+          : { action, id: 'selftest-no-such-schedule' }
+    const r = await callTool(role, 'mir_schedule', args)
+    check(
+      `${roleLabel} /call mir_schedule action=${action} 被服务端拒绝`,
+      r.isError === true && String(r.text).includes(denyMark),
+      String(r.text).slice(0, 200)
+    )
+    console.log(`      -> ${String(r.text).slice(0, 130)}`)
+  }
+  for (const action of SCHEDULE_READONLY) {
+    const r = await callTool(role, 'mir_schedule', { action })
+    check(
+      `${roleLabel} /call mir_schedule action=${action} 通过准入（未被策略拦截）`,
+      !String(r.text).includes('未对分支会话开放') &&
+        !String(r.text).includes('未对 Worker 会话开放') &&
+        !String(r.text).includes(POLICY_MARK) &&
+        !String(r.text).includes(ROLE_POLICY_MARK),
+      String(r.text).slice(0, 200)
+    )
+    console.log(`      -> ${String(r.text).slice(0, 130)}`)
+  }
+}
+/* 源码级反证：非主会话只读表必须显式声明 mir_schedule 且只放行 list / webhook_info，Worker 准入必须接入 */
+{
+  const nonMainBlock = src.slice(src.indexOf('const NON_MAIN_READONLY_TOOL_ACTIONS'), src.indexOf('/** 混合工具统一用'))
+  check(
+    '源码 NON_MAIN_READONLY_TOOL_ACTIONS 显式包含 mir_schedule 且仅 list / webhook_info',
+    nonMainBlock.includes("'mir_schedule'") && nonMainBlock.includes("new Set(['list', 'webhook_info'])"),
+    nonMainBlock.slice(0, 300)
+  )
+  check(
+    '源码 /call 服务端准入已接入 workerToolDenialReason',
+    src.includes('workerToolDenialReason(toolName, callArgs)'),
+    'workerToolDenialReason 未接入 /call'
+  )
 }
 
 console.log('\n================ 6e. 分支会话 / Worker：只读会话历史工具保留 ================')
