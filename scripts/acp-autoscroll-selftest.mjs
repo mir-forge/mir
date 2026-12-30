@@ -209,6 +209,24 @@ function main() {
     assert.equal(state.showJump, true)
     assert.equal(state.distanceToBottom, 400)
   })
+  check('clickJumpLatest 后窗口外 scroll(distance=6) 不得把跟随打断（按钮不再又冒出来）', () => {
+    const { state } = run([
+      { type: 'clickJumpLatest', now: 1000 },
+      { type: 'programmaticWrite', now: 1000, toBottom: true },
+      { type: 'scroll', now: 1000 + PROGRAMMATIC_WINDOW_MS + 1, distance: 6 }
+    ])
+    assert.equal(state.autoFollow, true, '本来就在跟随，距底 6px 的小偏差不能判脱离')
+    assert.equal(state.showJump, false, '回到底部按钮不该又冒出来')
+  })
+  check('程序化窗口内 scroll(distance=400) 且 autoFollow=true → 转为脱离', () => {
+    const { state } = run([
+      { type: 'programmaticWrite', now: 1000, toBottom: true },
+      { type: 'scroll', now: 1000 + 16, distance: 400 }
+    ])
+    assert.equal(state.autoFollow, false, '窗口内明显远离底部要允许脱离')
+    assert.equal(state.showJump, true)
+    assert.equal(state.distanceToBottom, 400)
+  })
   check('程序化窗口内的 scroll 仍记下真实距底距离（未读清零口径不误判为「在看底部」）', () => {
     // 用户滚轮刚脱离，紧接着的 scroll 事件若正好落在程序化窗口内：
     // autoFollow 不变，但 distanceToBottom 必须更新 → isStickToBottom=false
@@ -347,6 +365,17 @@ function main() {
       /markProgrammaticWrite\(false\)\s*\n\s*container\.scrollTop = anchor\.top \+ delta/.test(src)
     )
     assert.ok(/markProgrammaticWrite\(false\)\s*\n\s*container\.scrollTop \+=/.test(src))
+  })
+  check('全局 button:active 不再用 transform 覆盖 .chat-jump 的居中位移', () => {
+    const css = readFileSync(join(root, 'src/renderer/src/assets/main.css'), 'utf8')
+    assert.ok(
+      !/button:not\(:disabled\):active\s*\{[^}]*transform:/.test(css),
+      'main.css 的 button:active 不得再写 transform（会整体覆盖 .chat-jump 的 translateX(-50%)）'
+    )
+    assert.ok(
+      /\.chat-jump:active\s*\{[^}]*transform:\s*translateX\(-50%\)/.test(src),
+      '.chat-jump:active 必须保留 translateX(-50%) 居中'
+    )
   })
 
   console.log('\n[9] 边界打磨（不可滚列表 / pointerup / ctrl+wheel）')

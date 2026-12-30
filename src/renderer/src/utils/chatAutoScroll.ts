@@ -180,18 +180,34 @@ export function reduceAutoScroll(
     }
 
     case 'scroll': {
-      // 程序化写入自触发的 scroll：绝不修改 autoFollow / showJump（修掉自锁）。
-      // 但仍记下真实距底距离——用户滚轮后的 scroll 事件若正好落在窗口内，未读清零的
-      // 「在看底部」口径（isStickToBottom）也要能正确判定为「已经滚走」。
+      // 程序化写入自触发的 scroll（distance≈0）：绝不修改 autoFollow / showJump（修掉自锁）。
+      // 但若程序化窗口内收到明显远离底部（> REATTACH_PX）的 scroll 且当前仍在跟随，
+      // 说明用户用滚动条拖动 / 键盘上滚（无 wheel/touch 意图事件）把视图拉走了，
+      // 允许转为脱离——否则流式续期窗口常开时用户永远拉不回来。
       if (isProgrammaticScroll(state, event.now)) {
+        if (state.autoFollow && event.distance > REATTACH_PX) {
+          return {
+            state: {
+              ...state,
+              autoFollow: false,
+              showJump: true,
+              distanceToBottom: event.distance
+            },
+            action: 'none'
+          }
+        }
+        // 仍记下真实距底距离——用户滚轮后的 scroll 事件若正好落在窗口内，未读清零的
+        // 「在看底部」口径（isStickToBottom）也要能正确判定为「已经滚走」。
         if (state.distanceToBottom === event.distance) return { state, action: 'none' }
         return { state: { ...state, distanceToBottom: event.distance }, action: 'none' }
       }
       const near = event.distance <= REATTACH_PX
-      // 重新吸附必须同时满足「够近」且「没有继续远离底部」：
-      // 否则用户刚上滚 10px（wheel 已脱离）时这条 scroll 事件又会把它吸附回来。
+      // 重新吸附必须同时满足「够近」且「没有继续远离底部」或「本来就在跟随」：
+      // 否则用户刚上滚 10px（wheel 已脱离）时这条 scroll 事件又会把它吸附回来；
+      // 而本来就在跟随（autoFollow=true）时，内容又长了几 px / HiDPI 小数像素造成的
+      // distance>0 不该把跟随打断（「跳到最新」后被立刻判脱离的回归）。
       const towardBottom = event.distance <= state.distanceToBottom
-      const reattach = near && towardBottom
+      const reattach = near && (towardBottom || state.autoFollow)
       const next: AutoScrollState = {
         ...state,
         distanceToBottom: event.distance,

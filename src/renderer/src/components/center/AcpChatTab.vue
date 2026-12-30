@@ -2472,6 +2472,11 @@ async function switchToNewTab(type: 'editor' | 'terminal' | 'browser'): Promise<
   z-index: 10;
 }
 .chat-jump:hover { color: var(--text-primary); background: var(--bg-hover); }
+/* 兜底：按下时保住水平居中（避免被全局 :active 位移规则整体覆盖 transform 导致按钮右跳） */
+.chat-jump:active {
+  transform: translateX(-50%) translateY(0.5px);
+  translate: none;
+}
 
 .chat-permission {
   flex-shrink: 0;
