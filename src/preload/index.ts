@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BrowserDownloadEvent, BrowserDownloadItem } from '@shared/browserDownloads'
+import type {
+  BrowserDownloadEvent,
+  BrowserDownloadItem,
+  BrowserDownloadOpenResult
+} from '@shared/browserDownloads'
 import type {
   LoadedPluginTheme,
   PluginChangedPayload,
@@ -776,15 +780,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('browser-download:cancel', id),
   browserDownloadRetry: (id: string): Promise<boolean> =>
     ipcRenderer.invoke('browser-download:retry', id),
-  browserDownloadOpen: (id: string): Promise<boolean> =>
+  browserDownloadOpen: (id: string): Promise<BrowserDownloadOpenResult> =>
     ipcRenderer.invoke('browser-download:open', id),
-  browserDownloadShowInFolder: (id: string): Promise<boolean> =>
+  browserDownloadShowInFolder: (id: string): Promise<BrowserDownloadOpenResult> =>
     ipcRenderer.invoke('browser-download:show-in-folder', id),
   browserDownloadRemove: (id: string): Promise<boolean> =>
     ipcRenderer.invoke('browser-download:remove', id),
   browserDownloadClearCompleted: (): Promise<boolean> =>
     ipcRenderer.invoke('browser-download:clear-completed'),
-  browserDownloadOpenFolder: (): Promise<boolean> =>
+  browserDownloadOpenFolder: (): Promise<BrowserDownloadOpenResult> =>
     ipcRenderer.invoke('browser-download:open-folder'),
   onBrowserDownloadEvent: (cb: (event: BrowserDownloadEvent) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, event: BrowserDownloadEvent) => cb(event)

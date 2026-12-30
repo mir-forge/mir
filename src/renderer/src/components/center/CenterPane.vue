@@ -145,6 +145,11 @@
         offset-titlebar
       />
     </template>
+    <!-- Global download popover: exactly ONE instance for the whole app.
+         Mounting it inside BrowserPanel / BrowserTab used to create one instance per
+         host (all sharing the same Pinia popoverOpen), and a hidden sibling's document
+         mousedown handler would close the popover before the click on its buttons fired. -->
+    <BrowserDownloadPopover />
   </div>
 </template>
 
@@ -175,6 +180,7 @@ import PaneGroup from './PaneGroup.vue'
 import EmptyPaneHint from './EmptyPaneHint.vue'
 import BrowserTab from './BrowserTab.vue'
 import BrowserPanel from './BrowserPanel.vue'
+import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
 import RemotePanel from './RemotePanel.vue'
 import Icon from '../ui/Icon.vue'
 

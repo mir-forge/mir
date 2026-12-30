@@ -182,8 +182,6 @@
       ><Icon name="zap" :size="13" /></button>
     </div>
 
-    <BrowserDownloadPopover />
-
     <!-- Bookmark edit popover (Cmd/Ctrl+D or star click) -->
     <div v-if="popoverOpen" class="bp-bookmark-popover">
       <div class="bp-pop-title">{{ $t('browser.editBookmark') }}</div>
@@ -580,7 +578,6 @@ import {
 } from '../../utils/siteIcon'
 import { useSettingsStore } from '../../stores/settings'
 import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
-import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import { getActiveGlobalViewId } from '../../plugins/registries'
 import type {

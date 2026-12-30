@@ -38,8 +38,6 @@
       ><Icon name="zap" :size="13" /></button>
     </div>
 
-    <BrowserDownloadPopover v-if="!isStandalone" />
-
     <!-- Bookmarks bar -->
     <div v-if="settingsStore.settings.showBookmarksBar && bookmarkStore.bookmarks.length > 0" class="bookmarks-bar">
       <span
@@ -108,7 +106,6 @@ import { isPersistableFavicon } from '../../utils/siteIcon'
 import { useBrowserHistoryStore } from '../../stores/browserHistory'
 import { useSettingsStore } from '../../stores/settings'
 import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
-import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
 import { useContextMenu } from '../../composables/useContextMenu'
 import { openPluginManager } from '../../composables/useGlobalActions'
 import { getActiveGlobalViewId } from '../../plugins/registries'
