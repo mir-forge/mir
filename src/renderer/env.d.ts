@@ -520,11 +520,11 @@ interface ElectronAPI {
   browserDownloadResume: (id: string) => Promise<boolean>
   browserDownloadCancel: (id: string) => Promise<boolean>
   browserDownloadRetry: (id: string) => Promise<boolean>
-  browserDownloadOpen: (id: string) => Promise<boolean>
-  browserDownloadShowInFolder: (id: string) => Promise<boolean>
+  browserDownloadOpen: (id: string) => Promise<import('@shared/browserDownloads').BrowserDownloadOpenResult>
+  browserDownloadShowInFolder: (id: string) => Promise<import('@shared/browserDownloads').BrowserDownloadOpenResult>
   browserDownloadRemove: (id: string) => Promise<boolean>
   browserDownloadClearCompleted: () => Promise<boolean>
-  browserDownloadOpenFolder: () => Promise<boolean>
+  browserDownloadOpenFolder: () => Promise<import('@shared/browserDownloads').BrowserDownloadOpenResult>
   onBrowserDownloadEvent: (
     cb: (event: import('@shared/browserDownloads').BrowserDownloadEvent) => void
   ) => () => void

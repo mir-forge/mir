@@ -4,10 +4,22 @@
  * 1. resolveUniqueDownloadPath appends (1), (2) while preserving extension.
  * 2. normalizePersistedDownloads converts leftover progressing/paused to interrupted and caps at 100.
  * 3. isBlankDownloadPopup detects blank download-only popups and spares real navigated popups.
+ * 4. 主进程 IPC handler 契约：browser-download:open / show-in-folder / open-folder 返回结构化结果
+ *    （file-gone / open-failed + message / ok:true / 文件与目录分流）。
+ * 5. 下载浮层全局单实例：CenterPane 恰好渲染一份，BrowserPanel / BrowserTab 不再渲染，
+ *    mousedown 判定走 store 持有的 root 引用 + `.bd-popover` class 双保险。
  */
 import { build } from 'esbuild'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -20,11 +32,15 @@ const require = createRequire(import.meta.url)
 const stubPath = join(work, 'stub-electron.cjs')
 writeFileSync(
   stubPath,
-  `module.exports = {
-  app: { getPath: () => '/tmp' },
-  ipcMain: { handle: () => {} },
+  `const state = () => globalThis.__mirTest
+module.exports = {
+  app: { getPath: () => state().downloadsDir },
+  ipcMain: { handle: (ch, fn) => { state().ipcHandlers[ch] = fn } },
   session: { fromPartition: () => ({ on: () => {}, downloadURL: () => {} }) },
-  shell: { openPath: async () => '', showItemInFolder: () => {} }
+  shell: {
+    openPath: async (p) => { state().openPathCalls.push(p); return state().openPathResult },
+    showItemInFolder: (p) => { state().showItemInFolderCalls.push(p) }
+  }
 }
 `
 )
@@ -32,12 +48,86 @@ writeFileSync(
 const storeStubPath = join(work, 'stub-store.cjs')
 writeFileSync(
   storeStubPath,
-  `module.exports = { getStore: () => ({ get: () => [], set: () => {} }) }\n`
+  `class Store {
+  get() { return globalThis.__mirTest.stored }
+  set() {}
+}
+module.exports = Store
+`
 )
 
 const bundlePath = join(work, 'browserDownloads.cjs')
+const downloadsDir = join(work, 'Downloads')
+const presentFile = join(downloadsDir, 'present.txt')
+const subDir = join(downloadsDir, 'folder')
+const missingFile = join(downloadsDir, 'gone.txt')
+const noPermDir = join(work, 'no-perm')
+const noPermTarget = join(noPermDir, 'secret.txt')
+let noPermLocked = false
 
 try {
+  mkdirSync(downloadsDir, { recursive: true })
+  writeFileSync(presentFile, 'hello')
+  mkdirSync(subDir, { recursive: true })
+  mkdirSync(noPermDir, { recursive: true })
+
+  let canSimulateNoPerm = false
+  try {
+    chmodSync(noPermDir, 0o000)
+    noPermLocked = true
+    statSync(noPermTarget)
+  } catch (err) {
+    canSimulateNoPerm = Boolean(err && err.code === 'EACCES')
+  }
+
+  globalThis.__mirTest = {
+    downloadsDir,
+    ipcHandlers: {},
+    openPathResult: '',
+    openPathCalls: [],
+    showItemInFolderCalls: [],
+    stored: [
+      {
+        id: 'file-ok',
+        url: 'https://a.test/present.txt',
+        filename: 'present.txt',
+        savePath: presentFile,
+        state: 'completed',
+        totalBytes: 5,
+        receivedBytes: 5
+      },
+      {
+        id: 'dir-ok',
+        url: 'https://a.test/folder',
+        filename: 'folder',
+        savePath: subDir,
+        state: 'completed'
+      },
+      {
+        id: 'gone',
+        url: 'https://a.test/gone.txt',
+        filename: 'gone.txt',
+        savePath: missingFile,
+        state: 'completed'
+      },
+      {
+        id: 'no-path',
+        url: 'https://a.test/no-path.txt',
+        filename: 'no-path.txt',
+        savePath: '',
+        state: 'completed'
+      },
+      {
+        id: 'no-perm',
+        url: 'https://a.test/secret.txt',
+        filename: 'secret.txt',
+        savePath: noPermTarget,
+        state: 'completed'
+      }
+    ]
+  }
+  const state = globalThis.__mirTest
+
   await build({
     entryPoints: [join(root, 'src', 'main', 'browserDownloads.ts')],
     bundle: true,
@@ -85,7 +175,123 @@ try {
   assert.equal(mod.isBlankDownloadPopup({ hasCommittedNavigation: true }, 'about:blank'), true)
   assert.equal(mod.isBlankDownloadPopup({ hasCommittedNavigation: true }, 'https://accounts.google.com/oauth'), false)
 
+  // 4. Main-process IPC handler contracts (structured results)
+  mod.initBrowserDownloads(() => null)
+  mod.registerBrowserDownloadIpc()
+  const call = (channel, ...args) => state.ipcHandlers[channel]({}, ...args)
+  assert.equal(typeof state.ipcHandlers['browser-download:open'], 'function')
+  assert.equal(typeof state.ipcHandlers['browser-download:show-in-folder'], 'function')
+  assert.equal(typeof state.ipcHandlers['browser-download:open-folder'], 'function')
+
+  // 4a. 文件不存在 -> file-gone（且不会调用 shell.openPath）
+  let res = await call('browser-download:open', 'gone')
+  assert.deepEqual(res, { ok: false, error: 'file-gone', path: missingFile })
+  assert.equal(state.openPathCalls.length, 0)
+
+  // 4b. 条目缺失 / savePath 为空
+  assert.deepEqual(await call('browser-download:open', 'nope'), { ok: false, error: 'not-found-entry' })
+  assert.deepEqual(await call('browser-download:open', 'no-path'), { ok: false, error: 'missing-path' })
+
+  // 4c. 成功打开文件 -> ok:true + path
+  state.openPathResult = ''
+  res = await call('browser-download:open', 'file-ok')
+  assert.deepEqual(res, { ok: true, path: presentFile })
+  assert.deepEqual(state.openPathCalls, [presentFile])
+
+  // 4d. shell.openPath 返回错误串 -> open-failed + message
+  state.openPathResult = 'No application knows how to open'
+  state.openPathCalls.length = 0
+  res = await call('browser-download:open', 'file-ok')
+  assert.deepEqual(res, {
+    ok: false,
+    error: 'open-failed',
+    message: 'No application knows how to open',
+    path: presentFile
+  })
+  assert.deepEqual(state.openPathCalls, [presentFile])
+
+  // 4e. 无权限（EPERM/EACCES）-> no-permission（root 环境下无法模拟时跳过）
+  if (canSimulateNoPerm) {
+    res = await call('browser-download:open', 'no-perm')
+    assert.equal(res.ok, false)
+    assert.equal(res.error, 'no-permission')
+    assert.equal(res.path, noPermTarget)
+  }
+
+  // 4f. show-in-folder：文件走 showItemInFolder，目录走 openPath
+  state.openPathResult = ''
+  state.openPathCalls.length = 0
+  state.showItemInFolderCalls.length = 0
+  res = await call('browser-download:show-in-folder', 'file-ok')
+  assert.deepEqual(res, { ok: true, path: presentFile })
+  assert.deepEqual(state.showItemInFolderCalls, [presentFile])
+  assert.equal(state.openPathCalls.length, 0)
+
+  res = await call('browser-download:show-in-folder', 'dir-ok')
+  assert.deepEqual(res, { ok: true, path: subDir })
+  assert.deepEqual(state.openPathCalls, [subDir])
+  assert.equal(state.showItemInFolderCalls.length, 1)
+
+  res = await call('browser-download:show-in-folder', 'gone')
+  assert.equal(res.ok, false)
+  assert.equal(res.error, 'file-gone')
+
+  // 4g. open-folder：成功 / openPath 报错
+  state.openPathCalls.length = 0
+  res = await call('browser-download:open-folder')
+  assert.deepEqual(res, { ok: true, path: downloadsDir })
+  assert.deepEqual(state.openPathCalls, [downloadsDir])
+
+  state.openPathResult = 'permission denied'
+  res = await call('browser-download:open-folder')
+  assert.deepEqual(res, {
+    ok: false,
+    error: 'open-failed',
+    message: 'permission denied',
+    path: downloadsDir
+  })
+
+  // 5. Popover single instance + robust close check (static assertions)
+  const readSrc = (rel) => readFileSync(join(root, rel), 'utf8')
+  const popoverHosts = [
+    'src/renderer/src/components/center/BrowserPanel.vue',
+    'src/renderer/src/components/center/BrowserTab.vue'
+  ]
+  for (const file of popoverHosts) {
+    const src = readSrc(file)
+    assert.equal(src.includes('<BrowserDownloadPopover'), false, `${file} 不应再渲染 BrowserDownloadPopover`)
+    assert.equal(src.includes('BrowserDownloadPopover.vue'), false, `${file} 不应再 import BrowserDownloadPopover`)
+  }
+
+  const centerSrc = readSrc('src/renderer/src/components/center/CenterPane.vue')
+  const centerRenderCount = (centerSrc.match(/<BrowserDownloadPopover\b/g) || []).length
+  assert.equal(centerRenderCount, 1, 'CenterPane 必须恰好渲染一份 BrowserDownloadPopover')
+  assert.ok(
+    centerSrc.includes("import BrowserDownloadPopover from './BrowserDownloadPopover.vue'"),
+    'CenterPane 必须 import BrowserDownloadPopover'
+  )
+
+  const popoverSrc = readSrc('src/renderer/src/components/center/BrowserDownloadPopover.vue')
+  assert.ok(
+    popoverSrc.includes('store.isInsidePopover('),
+    'onDocMouseDown 必须走 store 持有的 root 引用判定'
+  )
+  const storeSrc = readSrc('src/renderer/src/stores/browserDownloads.ts')
+  assert.ok(storeSrc.includes("closest('.bd-popover')"), 'store.isInsidePopover 需带 .bd-popover 双保险')
+  assert.ok(storeSrc.includes('force: true'), '失败提示必须带 force: true（否则默认配置下静默 no-op）')
+  for (const fn of ['open', 'showInFolder', 'openFolder']) {
+    const re = new RegExp(`async function ${fn}\\([^)]*\\)[^{]*\\{[\\s\\S]*?notifyActionFailure\\(result\\)`)
+    assert.ok(re.test(storeSrc), `${fn}() 必须消费结构化结果并提示失败`)
+  }
+
   console.log('browser-downloads selftest passed')
 } finally {
+  if (noPermLocked) {
+    try {
+      chmodSync(noPermDir, 0o700)
+    } catch {
+      // Ignore cleanup failures
+    }
+  }
   rmSync(work, { recursive: true, force: true })
 }

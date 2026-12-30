@@ -138,7 +138,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
 import type { BrowserDownloadItem } from '@shared/browserDownloads'
@@ -147,6 +147,15 @@ import Icon from '../ui/Icon.vue'
 const { t } = useI18n()
 const store = useBrowserDownloadsStore()
 const popoverRef = ref<HTMLElement | null>(null)
+
+// 把浮层根 DOM 交给 store 统一持有，mousedown 判定不再只依赖本组件实例的 ref。
+watch(
+  popoverRef,
+  (el) => {
+    store.setPopoverRoot(el)
+  },
+  { flush: 'post' }
+)
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
@@ -194,10 +203,12 @@ function sizeText(item: BrowserDownloadItem): string {
 
 function onDocMouseDown(e: MouseEvent) {
   if (!store.popoverOpen) return
-  const target = e.target as HTMLElement | null
+  const target = e.target as Node | null
   if (!target) return
-  if (popoverRef.value?.contains(target)) return
-  if (target.closest('[data-download-trigger]')) return
+  // store 持有 root 引用 + `.bd-popover` class 双保险：任何情况下点击浮层内按钮都不会误关。
+  if (popoverRef.value?.contains(target) || store.isInsidePopover(target)) return
+  const el = target instanceof Element ? target : target.parentElement
+  if (el?.closest('[data-download-trigger]')) return
   store.closePopover()
 }
 
@@ -216,6 +227,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener('mousedown', onDocMouseDown)
   document.removeEventListener('keydown', onDocKeyDown)
+  store.setPopoverRoot(null)
 })
 </script>
 

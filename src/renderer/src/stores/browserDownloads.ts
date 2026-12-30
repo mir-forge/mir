@@ -1,6 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { BrowserDownloadEvent, BrowserDownloadItem } from '@shared/browserDownloads'
+import type {
+  BrowserDownloadEvent,
+  BrowserDownloadItem,
+  BrowserDownloadOpenResult
+} from '@shared/browserDownloads'
+import i18n from '../i18n'
 
 export type WebviewCreatedDownloadHandler = (item: BrowserDownloadItem) => void
 
@@ -12,6 +17,9 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
   let initialized = false
   let unsub: (() => void) | null = null
   let pulseTimer: ReturnType<typeof setTimeout> | null = null
+  // 单实例浮层的根 DOM 引用：document 上的 mousedown 判定以它为准，
+  // 避免多宿主 / 多个 .bd-popover 时互相误判成「点了外面」。
+  let popoverRoot: HTMLElement | null = null
   const createdListeners = new Set<WebviewCreatedDownloadHandler>()
 
   const activeItems = computed(() =>
@@ -128,6 +136,41 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
     popoverOpen.value = false
   }
 
+  function setPopoverRoot(el: HTMLElement | null): void {
+    popoverRoot = el
+  }
+
+  /** 判断事件目标是否在下载浮层内部（root 引用 + class 双保险）。 */
+  function isInsidePopover(node: Node | null): boolean {
+    if (!node) return false
+    if (popoverRoot && popoverRoot.contains(node)) return true
+    const el = node instanceof Element ? node : node.parentElement
+    return Boolean(el?.closest('.bd-popover'))
+  }
+
+  /**
+   * 下载操作失败的用户可见提示。
+   * 必须带 `force: true`：settings.showNotificationToasts 默认为 false，
+   * 不带 force 的 mir-notification 在默认配置下是静默 no-op（参考 utils/openTarget.ts）。
+   */
+  function notifyActionFailure(result: BrowserDownloadOpenResult | null | undefined): void {
+    if (!result || result.ok) return
+    const t = i18n.global.t
+    let text: string
+    if (result.error === 'no-permission') {
+      text = t('browser.downloadNoPermission')
+    } else if (result.error === 'file-gone' || result.error === 'missing-path') {
+      text = t('browser.downloadFileGone', { path: result.path || '?' })
+    } else {
+      text = t('browser.downloadOpenFailed', { message: result.message || result.error || '?' })
+    }
+    window.dispatchEvent(
+      new CustomEvent('mir-notification', {
+        detail: { type: 'error', text, force: true }
+      })
+    )
+  }
+
   async function pause(id: string): Promise<void> {
     await window.electronAPI.browserDownloadPause(id)
   }
@@ -145,11 +188,13 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
   }
 
   async function open(id: string): Promise<void> {
-    await window.electronAPI.browserDownloadOpen(id)
+    const result = await window.electronAPI.browserDownloadOpen(id)
+    notifyActionFailure(result)
   }
 
   async function showInFolder(id: string): Promise<void> {
-    await window.electronAPI.browserDownloadShowInFolder(id)
+    const result = await window.electronAPI.browserDownloadShowInFolder(id)
+    notifyActionFailure(result)
   }
 
   async function remove(id: string): Promise<void> {
@@ -161,7 +206,8 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
   }
 
   async function openFolder(): Promise<void> {
-    await window.electronAPI.browserDownloadOpenFolder()
+    const result = await window.electronAPI.browserDownloadOpenFolder()
+    notifyActionFailure(result)
   }
 
   return {
@@ -177,6 +223,9 @@ export const useBrowserDownloadsStore = defineStore('browserDownloads', () => {
     onDownloadCreated,
     togglePopover,
     closePopover,
+    setPopoverRoot,
+    isInsidePopover,
+    notifyActionFailure,
     pause,
     resume,
     cancel,

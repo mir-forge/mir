@@ -6,6 +6,8 @@ import { getStore } from './store'
 import type {
   BrowserDownloadEvent,
   BrowserDownloadItem,
+  BrowserDownloadOpenError,
+  BrowserDownloadOpenResult,
   DownloadState
 } from '../shared/browserDownloads'
 
@@ -218,6 +220,73 @@ export function listBrowserDownloads(): BrowserDownloadItem[] {
   return historyItems.map((item) => ({ ...item }))
 }
 
+function errnoCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return typeof code === 'string' ? code : ''
+  }
+  return ''
+}
+
+function failResult(
+  error: BrowserDownloadOpenError,
+  extra?: { message?: string; path?: string }
+): BrowserDownloadOpenResult {
+  return { ok: false, error, ...(extra ?? {}) }
+}
+
+/**
+ * 把 errno 分类成结构化错误：EPERM/EACCES -> no-permission，ENOENT/ENOTDIR -> file-gone，
+ * 其余归为 open-failed 并带上原始 message。
+ */
+function statResultFailure(err: unknown, targetPath: string): BrowserDownloadOpenResult {
+  const code = errnoCode(err)
+  if (code === 'EPERM' || code === 'EACCES') {
+    return failResult('no-permission', { path: targetPath })
+  }
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return failResult('file-gone', { path: targetPath })
+  }
+  const message = code || (err instanceof Error ? err.message : String(err))
+  return failResult('open-failed', { path: targetPath, message })
+}
+
+/**
+ * 解析下载条目对应的磁盘目标：条目缺失 / savePath 为空 / 路径不存在都返回结构化错误，
+ * 成功时返回 stat（供调用方区分文件与目录）。
+ */
+function resolveDownloadTarget(id: string): {
+  targetPath?: string
+  stat?: fs.Stats
+  failure?: BrowserDownloadOpenResult
+} {
+  const existing = historyItems.find((x) => x.id === id)
+  if (!existing) return { failure: failResult('not-found-entry') }
+  if (!existing.savePath) return { failure: failResult('missing-path') }
+  const targetPath = existing.savePath
+  try {
+    return { targetPath, stat: fs.statSync(targetPath) }
+  } catch (err) {
+    return { failure: statResultFailure(err, targetPath) }
+  }
+}
+
+/** 目录走 shell.openPath；返回非空错误串时回 open-failed 并带 message。 */
+async function openPathResult(targetPath: string): Promise<BrowserDownloadOpenResult> {
+  try {
+    const errMsg = await shell.openPath(targetPath)
+    if (errMsg) return failResult('open-failed', { path: targetPath, message: errMsg })
+    return { ok: true, path: targetPath }
+  } catch (err) {
+    const code = errnoCode(err)
+    if (code === 'EPERM' || code === 'EACCES') {
+      return failResult('no-permission', { path: targetPath })
+    }
+    const message = err instanceof Error ? err.message : String(err)
+    return failResult('open-failed', { path: targetPath, message })
+  }
+}
+
 export function initBrowserDownloads(
   getMainWindow: () => BrowserWindow | null,
   popupTracker?: PopupTracker
@@ -409,19 +478,30 @@ export function registerBrowserDownloadIpc(): void {
     }
   })
 
-  ipcMain.handle('browser-download:open', async (_e, id: string) => {
-    const existing = historyItems.find((x) => x.id === id)
-    if (!existing?.savePath || !fs.existsSync(existing.savePath)) return false
-    const errMsg = await shell.openPath(existing.savePath)
-    return !errMsg
-  })
+  ipcMain.handle(
+    'browser-download:open',
+    async (_e, id: string): Promise<BrowserDownloadOpenResult> => {
+      const resolved = resolveDownloadTarget(id)
+      if (resolved.failure) return resolved.failure
+      // 文件 / 目录都用 openPath：文件交给系统默认应用打开，目录在文件管理器中打开。
+      return openPathResult(resolved.targetPath!)
+    }
+  )
 
-  ipcMain.handle('browser-download:show-in-folder', (_e, id: string) => {
-    const existing = historyItems.find((x) => x.id === id)
-    if (!existing?.savePath || !fs.existsSync(existing.savePath)) return false
-    shell.showItemInFolder(existing.savePath)
-    return true
-  })
+  ipcMain.handle(
+    'browser-download:show-in-folder',
+    async (_e, id: string): Promise<BrowserDownloadOpenResult> => {
+      const resolved = resolveDownloadTarget(id)
+      if (resolved.failure) return resolved.failure
+      const targetPath = resolved.targetPath!
+      // 目录用 openPath（showItemInFolder 传目录会打开父目录并选中该目录）；文件才 showItemInFolder。
+      if (resolved.stat!.isDirectory()) {
+        return openPathResult(targetPath)
+      }
+      shell.showItemInFolder(targetPath)
+      return { ok: true, path: targetPath }
+    }
+  )
 
   ipcMain.handle('browser-download:remove', (_e, id: string) => {
     const entry = activeDownloads.get(id)
@@ -458,14 +538,17 @@ export function registerBrowserDownloadIpc(): void {
     return removedAny
   })
 
-  ipcMain.handle('browser-download:open-folder', async () => {
+  ipcMain.handle('browser-download:open-folder', async (): Promise<BrowserDownloadOpenResult> => {
     const dir = app.getPath('downloads')
     try {
       fs.mkdirSync(dir, { recursive: true })
-    } catch {
-      // Ignore
+    } catch (err) {
+      const code = errnoCode(err)
+      if (code === 'EPERM' || code === 'EACCES') {
+        return failResult('no-permission', { path: dir })
+      }
+      // 其它 mkdir 失败（如已存在）忽略，继续尝试打开
     }
-    const errMsg = await shell.openPath(dir)
-    return !errMsg
+    return openPathResult(dir)
   })
 }
