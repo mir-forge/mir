@@ -587,7 +587,10 @@
     "downloadStatePaused": "已暂停",
     "downloadStateCompleted": "已完成",
     "downloadStateCancelled": "已取消",
-    "downloadStateInterrupted": "已中断"
+    "downloadStateInterrupted": "已中断",
+    "downloadAcceleratedTag": "加速",
+    "downloadEta": "剩余 {time}",
+    "downloadConnectionsUnit": "{n} 连接"
   },
   "contextMenu": {
     "removeFromList": "从列表移除",
@@ -2190,6 +2193,16 @@
         "bookmarksBarDesc": "在地址栏下方显示书签栏。",
         "bookmarksNewTabDesc": "点击书签时在新标签页打开。",
         "verticalTabsDesc": "使用左侧垂直标签栏代替顶部标签。",
+        "downloadSection": "下载加速",
+        "downloadSectionSubtitle": "多连接断点续传下载的行为与并发参数。",
+        "downloadAccelerate": "启用多连接加速",
+        "downloadAccelerateDesc": "对支持分片的大文件使用多连接并发下载；服务端不支持时自动回退到内置下载器。",
+        "downloadConnections": "并发连接数",
+        "downloadConnectionsDesc": "同时建立的下载连接数（1–16，默认 8）。",
+        "downloadConnectionsUnit": "个连接",
+        "downloadChunkSize": "分片大小 (MB)",
+        "downloadChunkSizeDesc": "每个分片的大小（1–32，默认 8）；分片越小，连接调度越灵活。",
+        "downloadChunkSizeUnit": "MB",
         "assistantLimitsSection": "Mirai 资源限制",
         "assistantLimitsSubtitle": "控制 Mirai 工作区的自动清理上限（0 = 不限制）。",
         "mirWorkspaceMaxTabs": "Mirai 工作区标签上限",

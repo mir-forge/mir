@@ -126,6 +126,69 @@
     </SettingSection>
 
     <SettingSection
+      :title="t('settingsV2.browser.downloadSection')"
+      :subtitle="t('settingsV2.browser.downloadSectionSubtitle')"
+    >
+      <SettingRow
+        setting-id="browser.downloadAcceleration.enabled"
+        :label="t('settingsV2.browser.downloadAccelerate')"
+        :description="t('settingsV2.browser.downloadAccelerateDesc')"
+        :modified="settings.downloadAcceleration.enabled !== defaults.downloadAcceleration.enabled"
+        resettable
+        @reset="updateAcceleration({ enabled: defaults.downloadAcceleration.enabled })"
+      >
+        <SettingSwitch
+          :model-value="settings.downloadAcceleration.enabled"
+          @update:model-value="(val) => updateAcceleration({ enabled: val })"
+        />
+      </SettingRow>
+
+      <SettingRow
+        setting-id="browser.downloadAcceleration.connections"
+        :label="t('settingsV2.browser.downloadConnections')"
+        :description="t('settingsV2.browser.downloadConnectionsDesc')"
+        :modified="settings.downloadAcceleration.connections !== defaults.downloadAcceleration.connections"
+        resettable
+        @reset="updateAcceleration({ connections: defaults.downloadAcceleration.connections })"
+      >
+        <div class="br-num">
+          <input
+            type="number"
+            class="br-num-input"
+            :value="settings.downloadAcceleration.connections"
+            min="1"
+            max="16"
+            step="1"
+            @change="onAccelNumber('connections', $event, 1, 16)"
+          />
+          <span class="br-unit">{{ t('settingsV2.browser.downloadConnectionsUnit') }}</span>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        setting-id="browser.downloadAcceleration.chunkSizeMB"
+        :label="t('settingsV2.browser.downloadChunkSize')"
+        :description="t('settingsV2.browser.downloadChunkSizeDesc')"
+        :modified="settings.downloadAcceleration.chunkSizeMB !== defaults.downloadAcceleration.chunkSizeMB"
+        resettable
+        @reset="updateAcceleration({ chunkSizeMB: defaults.downloadAcceleration.chunkSizeMB })"
+      >
+        <div class="br-num">
+          <input
+            type="number"
+            class="br-num-input"
+            :value="settings.downloadAcceleration.chunkSizeMB"
+            min="1"
+            max="32"
+            step="1"
+            @change="onAccelNumber('chunkSizeMB', $event, 1, 32)"
+          />
+          <span class="br-unit">{{ t('settingsV2.browser.downloadChunkSizeUnit') }}</span>
+        </div>
+      </SettingRow>
+    </SettingSection>
+
+    <SettingSection
       :title="t('settingsV2.browser.assistantLimitsSection')"
       :subtitle="t('settingsV2.browser.assistantLimitsSubtitle')"
     >
@@ -160,6 +223,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore, type Settings } from '../../../stores/settings'
+import type { DownloadAccelerationSettings } from '@shared/downloadEngine'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
@@ -206,6 +270,24 @@ function onNumber(
   if (!Number.isFinite(raw)) return
   const clamped = Math.max(min, Math.min(max, Math.round(raw)))
   void settingsStore.update({ [key]: clamped } as Partial<Settings>)
+}
+
+function onAccelNumber(
+  key: 'connections' | 'chunkSizeMB',
+  e: Event,
+  min: number,
+  max: number
+) {
+  const raw = Number((e.target as HTMLInputElement).value)
+  if (!Number.isFinite(raw)) return
+  const clamped = Math.max(min, Math.min(max, Math.round(raw)))
+  void updateAcceleration({ [key]: clamped } as Partial<DownloadAccelerationSettings>)
+}
+
+async function updateAcceleration(patch: Partial<DownloadAccelerationSettings>) {
+  await settingsStore.update({
+    downloadAcceleration: { ...settings.value.downloadAcceleration, ...patch }
+  })
 }
 
 async function setAsDefaultBrowser() {

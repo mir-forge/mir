@@ -474,7 +474,8 @@ const resetDomains = computed<ResetDomain[]>(() => [
       'showBookmarksBar',
       'openBookmarksInNewTab',
       'browserVerticalTabs',
-      'browserVerticalTabWidth'
+      'browserVerticalTabWidth',
+      'downloadAcceleration'
     ]
   },
   {

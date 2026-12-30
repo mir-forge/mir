@@ -587,7 +587,10 @@
     "downloadStatePaused": "Paused",
     "downloadStateCompleted": "Completed",
     "downloadStateCancelled": "Cancelled",
-    "downloadStateInterrupted": "Interrupted"
+    "downloadStateInterrupted": "Interrupted",
+    "downloadAcceleratedTag": "Accelerated",
+    "downloadEta": "{time} left",
+    "downloadConnectionsUnit": "{n} connections"
   },
   "contextMenu": {
     "removeFromList": "Remove from list",
@@ -2190,6 +2193,16 @@
         "bookmarksBarDesc": "Show the bookmarks bar below the address bar.",
         "bookmarksNewTabDesc": "Open bookmarks in a new tab.",
         "verticalTabsDesc": "Use a vertical tab strip on the left instead of top tabs.",
+        "downloadSection": "Download acceleration",
+        "downloadSectionSubtitle": "Behavior and concurrency of the multi-connection resumable download engine.",
+        "downloadAccelerate": "Enable multi-connection acceleration",
+        "downloadAccelerateDesc": "Use parallel connections for large files that support range requests; falls back to the built-in downloader automatically when unsupported.",
+        "downloadConnections": "Concurrent connections",
+        "downloadConnectionsDesc": "Number of simultaneous download connections (1–16, default 8).",
+        "downloadConnectionsUnit": "connections",
+        "downloadChunkSize": "Chunk size (MB)",
+        "downloadChunkSizeDesc": "Size of each chunk (1–32, default 8); smaller chunks schedule more flexibly.",
+        "downloadChunkSizeUnit": "MB",
         "assistantLimitsSection": "Mirai Limits",
         "assistantLimitsSubtitle": "Auto-cleanup limits for Mirai Workspace tabs (0 = unlimited).",
         "mirWorkspaceMaxTabs": "Mirai Workspace max tabs",

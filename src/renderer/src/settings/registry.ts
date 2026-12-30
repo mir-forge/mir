@@ -579,6 +579,36 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     step: 1,
     keywords: ['mir', 'workspace', 'tab', 'limit', 'max', 'lru', 'gongzuoqu', 'biaoqian', 'shangxian', '工作区', '标签上限', '淘汰']
   },
+  {
+    id: 'browser.downloadAcceleration.enabled',
+    route: 'browser',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.browser',
+    titleKey: 'settingsV2.browser.downloadAccelerate',
+    descKey: 'settingsV2.browser.downloadAccelerateDesc',
+    control: 'link',
+    keywords: ['download', 'acceleration', 'accelerate', 'chunk', 'xiazai', 'xiazai jiasu', 'xzjs', '下载', '下载加速', '多连接']
+  },
+  {
+    id: 'browser.downloadAcceleration.connections',
+    route: 'browser',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.browser',
+    titleKey: 'settingsV2.browser.downloadConnections',
+    descKey: 'settingsV2.browser.downloadConnectionsDesc',
+    control: 'link',
+    keywords: ['download', 'connections', 'concurrency', 'lianjie', 'bingfa', '下载', '并发连接数', '连接数']
+  },
+  {
+    id: 'browser.downloadAcceleration.chunkSizeMB',
+    route: 'browser',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.browser',
+    titleKey: 'settingsV2.browser.downloadChunkSize',
+    descKey: 'settingsV2.browser.downloadChunkSizeDesc',
+    control: 'link',
+    keywords: ['download', 'chunk', 'size', 'fragment', 'fenpian', 'daxiao', '下载', '分片大小', '分片']
+  },
 
   // ── AI & Engine (heavy modules) ──
   {

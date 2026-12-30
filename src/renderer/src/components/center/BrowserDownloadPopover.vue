@@ -37,6 +37,7 @@
       <div v-for="item in store.items" :key="item.id" class="bd-item">
         <div class="bd-item-top">
           <span class="bd-filename" :title="item.savePath || item.filename">{{ item.filename }}</span>
+          <span v-if="item.accelerated === true" class="bd-accel-tag">{{ $t('browser.downloadAcceleratedTag') }}</span>
           <div class="bd-item-actions">
             <template v-if="item.state === 'progressing'">
               <button
@@ -142,6 +143,7 @@ import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBrowserDownloadsStore } from '../../stores/browserDownloads'
 import type { BrowserDownloadItem } from '@shared/browserDownloads'
+import { formatEta } from '../../utils/eta'
 import Icon from '../ui/Icon.vue'
 
 const { t } = useI18n()
@@ -178,10 +180,23 @@ function progressStyle(item: BrowserDownloadItem): Record<string, string> {
 
 function statusText(item: BrowserDownloadItem): string {
   if (item.state === 'progressing') {
+    const parts: string[] = []
     if (item.speedBytesPerSec > 0) {
-      return `${formatBytes(item.speedBytesPerSec)}/s`
+      parts.push(`${formatBytes(item.speedBytesPerSec)}/s`)
+    } else {
+      parts.push(t('browser.downloadStateProgressing'))
     }
-    return t('browser.downloadStateProgressing')
+    // ETA / 并发连接数仅在有多连接加速信息时追加（0 / 未定义 → 不显示）
+    const eta = item.etaSeconds
+    if (typeof eta === 'number' && Number.isFinite(eta) && eta > 0) {
+      const etaLabel = formatEta(eta)
+      if (etaLabel) parts.push(t('browser.downloadEta', { time: etaLabel }))
+    }
+    const conn = item.connections
+    if (typeof conn === 'number' && Number.isFinite(conn) && conn > 1) {
+      parts.push(t('browser.downloadConnectionsUnit', { n: conn }))
+    }
+    return parts.join(' · ')
   }
   if (item.state === 'paused') return t('browser.downloadStatePaused')
   if (item.state === 'completed') return t('browser.downloadStateCompleted')
@@ -329,6 +344,14 @@ onUnmounted(() => {
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bd-accel-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
