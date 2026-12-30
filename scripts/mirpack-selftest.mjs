@@ -406,6 +406,10 @@ try {
     // 非法来源
     assert(!isLogicalAllowedForDomain('memory', 'userData/state/settings.json'), '别的域的 state entry')
     assert(!isLogicalAllowedForDomain('memory', 'home/.mir/assistant-memory.md.bak'), '前缀边界不匹配')
+    assert(
+      !isLogicalAllowedForDomain('memory', 'home/.mir/assistant-memory.md/sub'),
+      '非递归文件条目必须精确匹配（不接受子路径）'
+    )
     assert(!isLogicalAllowedForDomain('memory', 'userData/assistant-schedules/schedules.json'), '别的域的文件')
   })
 
@@ -1531,6 +1535,50 @@ try {
     assert(memoryReport.files.includes('home/.mir/assistant-memory.md'), 'replace 时应出现在写入列表')
   })
 
+  await check('本地 JSON 不可解析 + merge-if-absent：保留本地不覆盖（models）', async () => {
+    const unpacked = await unpackBuffer(packed.buffer)
+    const configPath = join(mtHome, '.mir-harness/config.json')
+    writeFile(configPath, '{ 这不是合法 JSON')
+    const perDomain = { ...skipOthers, models: 'merge-if-absent' }
+    const inspected = inspectImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest: unpacked.manifest,
+      entries: unpacked.entries,
+      perDomain
+    })
+    assert(inspected.ok === true, `预检应通过：${JSON.stringify(inspected.errors)}`)
+    const modelsDomain = inspected.domains.find((d) => d.domain === 'models')
+    assertEqual(modelsDomain.diff.counts.overwritten, 0, '本地 JSON 不可解析时不应算覆盖')
+    assert(
+      modelsDomain.diff.keptLocal.some((item) => item.path === 'home/.mir-harness/config.json'),
+      `应计入保留本地：${JSON.stringify(modelsDomain.diff.keptLocal)}`
+    )
+    const result = applyImport({
+      roots: mtRoots,
+      store: mtStore,
+      manifest: unpacked.manifest,
+      entries: unpacked.entries,
+      perDomain,
+      appVersion: '0.3.173'
+    })
+    assert(result.ok === true, `导入应成功：${result.error}`)
+    assertEqual(
+      readFileSync(configPath, 'utf8'),
+      '{ 这不是合法 JSON',
+      'merge-if-absent 下不可解析的本地 JSON 必须原样保留'
+    )
+    const report = result.domains.find((d) => d.domain === 'models')
+    assert(
+      report.keptFiles.includes('home/.mir-harness/config.json'),
+      `报告应标明保留本地：${JSON.stringify(report)}`
+    )
+    assert(
+      !report.files.includes('home/.mir-harness/config.json'),
+      '保留本地的 JSON 不应出现在写入列表里'
+    )
+  })
+
   await check('planImport：跨域伪装条目被拒绝（即使绕过 validateManifest）', async () => {
     const unpacked = await unpackBuffer(packed.buffer)
     const forged = JSON.parse(JSON.stringify(unpacked.manifest))
@@ -1547,7 +1595,7 @@ try {
     assert(errors.some((e) => /不属于该数据域/.test(e)), `应报跨域错误：${JSON.stringify(errors)}`)
   })
 
-  await check('伪造包：manifest.domains 含 credentials 但条目域不是 credentials → 拒绝（D3）', async () => {
+  await check('伪造包：manifest.domains 含 credentials 但条目域不是 credentials → 拒绝（D2+D3 联合）', async () => {
     const payload = Buffer.from('{}x')
     const forgedManifest = makeManifest({
       domains: [
@@ -1575,6 +1623,54 @@ try {
       null,
       'credentials 域自身可放行'
     )
+  })
+
+  await check('unpackBuffer：凭据黑名单放行只看条目自身域（D3 unpack 层直接断言）', async () => {
+    // 1) 包声明了 credentials 域，但条目域是 notes（notes 的 plugin-data 前缀允许该路径）
+    //    且路径命中「仅凭据域可放行」黑名单 → unpack 必须按条目域拒绝，而非整包判定放行
+    const payload = Buffer.from('{"pass":"x"}')
+    const forged = makeManifest({
+      domains: [
+        { id: 'credentials', entries: 0, bytes: 0 },
+        { id: 'notes', entries: 1, bytes: payload.length }
+      ],
+      entries: [
+        {
+          logical: 'userData/plugin-data/mir-mail/accounts.json',
+          domain: 'notes',
+          size: payload.length,
+          sha256: sha256Hex(payload)
+        }
+      ]
+    })
+    const tar = createTarBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(forged)) },
+      { name: 'userData/plugin-data/mir-mail/accounts.json', data: payload }
+    ])
+    await assertRejects(
+      () => unpackBuffer(gzipSync(tar)),
+      /包内含黑名单条目（邮箱账号凭据）/
+    )
+
+    // 2) 条目自身域就是 credentials → 黑名单放行，解包成功
+    const credPayload = Buffer.from('{"token":"x"}')
+    const credManifest = makeManifest({
+      domains: [{ id: 'credentials', entries: 1, bytes: credPayload.length }],
+      entries: [
+        {
+          logical: 'home/.mir/ingress.json',
+          domain: 'credentials',
+          size: credPayload.length,
+          sha256: sha256Hex(credPayload)
+        }
+      ]
+    })
+    const credTar = createTarBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(credManifest)) },
+      { name: 'home/.mir/ingress.json', data: credPayload }
+    ])
+    const unpacked = await unpackBuffer(gzipSync(credTar))
+    assert(unpacked.byLogical.has('home/.mir/ingress.json'), 'credentials 域条目应放行')
   })
 
   await check('state 条目只允许写该域声明的 store 键（防跨域写 store）', () => {

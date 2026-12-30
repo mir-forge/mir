@@ -814,7 +814,9 @@ async function refreshSnapshots() {
 /**
  * 导入 / 回滚后同步刷新渲染层状态：
  * - settings（主题、语言、代理…）
- * - projects / browser / bookmarks / browserHistory（都有 store.load 可重读）
+ * - projects（无 loaded 守卫，直接 load 重读）
+ * - browser / bookmarks / browserHistory：走 reload()（清 loaded 守卫重读；
+ *   browser 的 reload 只读不 persist，避免无 browser 域变更时补写 store 键）
  * - remote.config（remoteStore 只在启动时取一次快照，这里直接补一次 remoteGetState）
  * 其余运行态域（workspace / plugins 等）在注册表里标了 requiresRestart，UI 会提示重启。
  */
@@ -822,9 +824,9 @@ async function reloadSettings() {
   const tasks: Array<Promise<unknown>> = [
     settingsStore.load(),
     projectStore.load(),
-    browserStore.load(),
-    bookmarkStore.load(),
-    browserHistoryStore.load()
+    browserStore.reload(),
+    bookmarkStore.reload(),
+    browserHistoryStore.reload()
   ]
   await Promise.allSettled(tasks)
   try {

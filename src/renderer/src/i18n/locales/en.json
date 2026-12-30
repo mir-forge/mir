@@ -1872,6 +1872,7 @@
         "import": "Paste JSON to import",
         "importOpen": "Paste & import",
         "importHint": "Accepts Cursor / Claude Desktop mcpServers JSON; only stdio entries (command / args / env) are imported.",
+        "importTitle": "Paste mcpServers JSON to import",
         "importConfirm": "Import",
         "importCancel": "Cancel",
         "importEmpty": "No stdio servers found",

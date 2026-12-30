@@ -574,7 +574,9 @@ export function isLogicalAllowedForDomain(domain: MirpackDomain | string, logica
   if (logical === stateEntryLogical(spec.id)) return true
   for (const source of spec.files) {
     const prefix = `${source.root}/${source.path}`
-    if (logical === prefix || logical.startsWith(`${prefix}/`)) return true
+    if (logical === prefix) return true
+    // 非递归条目是精确文件，不允许把 `assistant-memory.md/sub` 判成合法
+    if (source.recursive === true && logical.startsWith(`${prefix}/`)) return true
   }
   return false
 }
@@ -1099,7 +1101,11 @@ export interface MirpackDiff {
   conflicts: MirpackDiffItem[]
   added: MirpackDiffItem[]
   overwritten: MirpackDiffItem[]
-  /** 保留本地的条目明细（kind 恒为 same） */
+  /**
+   * 保留本地的条目明细（kind 恒为 same）。
+   * 注意：只有 `inspectImport` 会在文件型条目上填充它；`computeDiff` 只做值级差异，
+   * 恒返回空数组（`counts.keptLocal` 恒为 0）。
+   */
   keptLocal: MirpackDiffItem[]
 }
 
@@ -1221,6 +1227,8 @@ function diffValues(
  * - 相同：值完全一致
  * - 冲突：数组同 id 条目内容不同（默认保留本地，不会丢本地数据）
  * - localOnly（附加计数）：只有本地有的条目（保持不动）
+ * - keptLocal：computeDiff 不产生（恒 0 / 空数组），由 inspectImport 在
+ *   merge-if-absent 且本地已有同名文件时填充
  */
 export function computeDiff(
   localValue: unknown,

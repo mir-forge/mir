@@ -112,6 +112,13 @@ export const useBrowserHistoryStore = defineStore('browserHistory', () => {
     }
   }
 
+  /** 强制重读（导入 / 回滚后刷新用）：清掉 loaded 守卫，重新从 store 读取 */
+  async function reload() {
+    loaded.value = false
+    entries.value = []
+    await load()
+  }
+
   function trimEntries(list: BrowserHistoryEntry[]): BrowserHistoryEntry[] {
     if (list.length <= MAX_HISTORY_ENTRIES) return list
     return [...list]
@@ -401,6 +408,7 @@ export const useBrowserHistoryStore = defineStore('browserHistory', () => {
     loaded,
     frequentlyVisited,
     load,
+    reload,
     persistNow,
     recordVisit,
     updateMetadata,

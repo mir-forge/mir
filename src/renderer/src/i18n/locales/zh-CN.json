@@ -1872,6 +1872,7 @@
         "import": "粘贴 JSON 导入",
         "importOpen": "粘贴导入",
         "importHint": "支持 Cursor / Claude Desktop 的 mcpServers JSON；只导入 stdio 形态（command / args / env）。",
+        "importTitle": "粘贴 mcpServers JSON 导入",
         "importConfirm": "导入",
         "importCancel": "取消",
         "importEmpty": "没有解析到任何 stdio 服务",

@@ -124,6 +124,18 @@ export const useBrowserStore = defineStore('browser', () => {
   }
 
   async function load() {
+    await reload()
+    await persist()
+  }
+
+  /**
+   * 只读重读 store（导入 / 回滚后刷新用）：不写回，避免在没有 browser 域变更时
+   * 反而把 browserProjects / browserActiveProjectId / browserTabs 等键补写进 store。
+   */
+  async function reload() {
+    projects.value = []
+    activeProjectId.value = null
+    active.value = false
     // Legacy single-browser-panel persistence -> migrate into the pinned project.
     const storedTabs = await window.electronAPI.storeGet('browserTabs')
     const legacyTabs = Array.isArray(storedTabs) ? (storedTabs as BrowserTabState[]) : []
@@ -173,7 +185,6 @@ export const useBrowserStore = defineStore('browser', () => {
     }
 
     active.value = activeProjectId.value !== null
-    await persist()
   }
 
   async function persist() {
@@ -493,7 +504,7 @@ export const useBrowserStore = defineStore('browser', () => {
   return {
     projects, activeProjectId, active, activeProject,
     tabUnread, totalUnreadCount, getTabUnread, setTabUnread, bumpTabUnread, clearTabUnread,
-    load, persist,
+    load, reload, persist,
     getProject, getTabs, getActiveTabId, getActiveTab,
     addProject, removeProject, renameProject, activateProject, activate, deactivate,
     openTab, closeTab, reopenClosedTab, duplicateTab, closeOtherTabs, closeTabsToRight,

@@ -48,6 +48,13 @@ export const useBookmarkStore = defineStore('bookmarks', () => {
     loaded.value = true
   }
 
+  /** 强制重读（导入 / 回滚后刷新用）：清掉 loaded 守卫，重新从 store 读取 */
+  async function reload() {
+    loaded.value = false
+    bookmarks.value = []
+    await load()
+  }
+
   async function persist() {
     await window.electronAPI.storeSet('bookmarks', toPlainObject(bookmarks.value))
   }
@@ -135,6 +142,7 @@ export const useBookmarkStore = defineStore('bookmarks', () => {
     bookmarks,
     folders,
     load,
+    reload,
     persist,
     findByUrl,
     isBookmarked,
