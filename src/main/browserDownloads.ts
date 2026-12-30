@@ -559,7 +559,8 @@ export function initBrowserDownloads(
       state: 'progressing',
       canResume: item.canResume(),
       startedAt: now,
-      fromWebContentsId
+      fromWebContentsId,
+      engine: 'chromium'
     }
 
     const entry: ActiveDownloadEntry = {

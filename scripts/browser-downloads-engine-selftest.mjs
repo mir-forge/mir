@@ -231,6 +231,56 @@ try {
   assert.equal(/from\s+['"]node:https['"]|from\s+['"]https['"]|require\(['"]https['"]\)/.test(engineSrc), false)
   assert.equal(/from\s+['"]electron['"]/.test(sharedEngineSrc), false, 'shared/downloadEngine.ts 不得 import electron')
 
+  // 10b. P2/P3 加固项源码守卫
+  const enqueueIdx = engineSrc.indexOf('enqueue(input: EngineEnqueueInput): void {')
+  const enqueueSetIdx = engineSrc.indexOf('this.tasks.set(meta.id, task)', enqueueIdx)
+  assert.ok(enqueueIdx !== -1 && enqueueSetIdx > enqueueIdx, 'enqueue 必须存在且写入 tasks 映射')
+  const enqueueBody = engineSrc.slice(enqueueIdx, enqueueSetIdx)
+  assert.ok(
+    enqueueBody.includes('this.tasks.has(input.id)'),
+    'enqueue 入口必须做同 id 覆盖检查（this.tasks.has(input.id)）'
+  )
+  for (const anchor of ['abortActive(existing)', 'unlinkSync(existing.meta.partPath)', 'clearBackoff(existing)']) {
+    assert.ok(enqueueBody.includes(anchor), `enqueue 覆盖旧任务前必须先安全终止旧任务：${anchor}`)
+  }
+  assert.ok(
+    engineSrc.includes('parseContentRange(headerValue(res.headers, \'content-range\'))'),
+    '206 响应必须解析 Content-Range 头'
+  )
+  assert.ok(
+    engineSrc.includes('contentRange.start !== expectedStart'),
+    '206 响应必须校验 Content-Range 起点 === 本次请求的 startAbs'
+  )
+  assert.ok(engineSrc.includes('stream.write(data, (err) =>'), 'cursor 只能在 write 回调确认后推进')
+  assert.ok(
+    !/seg\.cursor \+= data\.length\n\s+task\.record\.receivedBytes = sumCursor\(task\.meta\)\n\s+let ok = true/.test(engineSrc),
+    '不得保留「先 cursor += 再 write」的超前写法'
+  )
+  for (const hdr of ['accept-encoding', 'if-none-match', 'if-modified-since', 'if-range']) {
+    assert.ok(
+      new RegExp(`['"]${hdr}['"]`).test(engineSrc),
+      `buildHeaders 必须剔除旁路头 ${hdr}`
+    )
+  }
+  assert.ok(
+    engineSrc.includes("headers['Accept-Encoding'] = 'identity'"),
+    '分片请求必须显式设置 Accept-Encoding: identity'
+  )
+  assert.ok(
+    /status === 200\)\s*\{[\s\S]{0,400}res\.destroy\?\.\(\)[\s\S]{0,400}triggerFallback\(task, 'range-unsupported'\)/.test(
+      engineSrc
+    ),
+    '分片收到 200 时必须显式 res.destroy() 后再回退 Chromium'
+  )
+  const chromiumRecordBody = browserDownloadsSrc.slice(
+    chromiumRecordIdx,
+    chromiumRecordIdx + 500
+  )
+  assert.ok(
+    chromiumRecordBody.includes("engine: 'chromium'"),
+    'Chromium 分支建 record 时必须显式写 engine: chromium'
+  )
+
   assert.ok(
     indexSrc.includes('downloadEngine.flushAndPauseAll()'),
     'index.ts before-quit 必须调用 downloadEngine.flushAndPauseAll()'

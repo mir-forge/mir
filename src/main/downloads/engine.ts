@@ -19,6 +19,7 @@ import {
   clampConnections,
   computeEta,
   normalizeDownloadAccelerationSettings,
+  parseContentRange,
   planSegments,
   validateResume,
   type DownloadAccelerationSettings,
@@ -120,6 +121,19 @@ function sumCursor(meta: EngineTaskMeta): number {
 
 function segmentLength(seg: Segment): number {
   return seg.end - seg.start + 1
+}
+
+function headerValue(
+  headers: Record<string, string | string[] | undefined>,
+  name: string
+): string {
+  const target = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (k.toLowerCase() !== target) continue
+    if (Array.isArray(v)) return typeof v[0] === 'string' ? v[0] : ''
+    return typeof v === 'string' ? v : ''
+  }
+  return ''
 }
 
 function resolveUniquePath(dir: string, rawFilename: string): string {
@@ -228,12 +242,29 @@ export class DownloadEngine {
 
   private async buildHeaders(task: RuntimeTask, url: string): Promise<Record<string, string>> {
     const headers: Record<string, string> = {}
+    // 旁路头：range/cookie/host/content-length/connection 由本引擎自管；
+    // accept-encoding 与条件请求头（if-none-match / if-modified-since / if-range）必须剔除，
+    // 否则分片请求可能命中 304 或拿到非 identity 编码的响应体导致字节偏移错位。
+    const stripped = [
+      'range',
+      'cookie',
+      'host',
+      'content-length',
+      'connection',
+      'accept-encoding',
+      'if-none-match',
+      'if-modified-since',
+      'if-range'
+    ]
     for (const [key, value] of Object.entries(task.baseHeaders || {})) {
       const lower = key.toLowerCase()
-      if (['range', 'cookie', 'host', 'content-length', 'connection'].includes(lower)) continue
+      if (stripped.includes(lower)) continue
       if (typeof value !== 'string') continue
       headers[key] = value
     }
+    // Electron net.request（Chromium 网络栈）在缺省时会自动带上 gzip, deflate, br 并自动解压，
+    // 分片必须显式要求 identity 编码，保证 206 响应体字节与文件偏移一一对应。
+    headers['Accept-Encoding'] = 'identity'
     const hasHeader = (name: string): boolean =>
       Object.keys(headers).some((k) => k.toLowerCase() === name)
 
@@ -276,6 +307,29 @@ export class DownloadEngine {
   }
 
   enqueue(input: EngineEnqueueInput): void {
+    // 同 id 重复入队：先安全终止旧任务（abort 在途请求 / 清定时器 / 删 .part / 不落盘），
+    // 避免新旧两个任务同时写同一个 .part 文件互相覆盖。这里不 emit，避免把刚建的新 record 覆盖成 cancelled。
+    const existing = this.tasks.has(input.id) ? this.tasks.get(input.id) : undefined
+    if (existing) {
+      existing.cancelled = true
+      existing.paused = false
+      this.stopSpeedTimer(existing)
+      this.clearBackoff(existing)
+      this.abortActive(existing)
+      try {
+        fs.unlinkSync(existing.meta.partPath)
+      } catch {
+        // ignore
+      }
+      existing.meta.state = 'cancelled'
+      existing.meta.updatedAt = Date.now()
+      existing.record.state = 'cancelled'
+      existing.record.speedBytesPerSec = 0
+      existing.record.canResume = false
+      existing.record.etaSeconds = undefined
+      this.tasks.delete(input.id)
+    }
+
     const now = Date.now()
     const settings = this.settings()
     const connections = clampConnections(input.connections ?? settings.connections)
@@ -768,8 +822,21 @@ export class DownloadEngine {
     }
     const status = typeof res.statusCode === 'number' ? res.statusCode : 0
     if (status === 206) {
-      task.rateLimitHits = 0
       const seg = task.meta.segments[run.index]
+      const expectedStart = seg ? seg.start + seg.cursor : -1
+      const contentRange = parseContentRange(headerValue(res.headers, 'content-range'))
+      if (!seg || !contentRange || contentRange.start !== expectedStart) {
+        // 206 但 Content-Range 起点与本次请求的 startAbs 不一致（协议异常）：
+        // 销毁该响应并按本段失败重试（最多 3 次后 fail），绝不把错位字节写进 .part。
+        try {
+          res.destroy?.()
+        } catch {
+          // ignore
+        }
+        this.onSegmentFailure(task, run, 'content-range-mismatch')
+        return
+      }
+      task.rateLimitHits = 0
       run.res = res
       let stream: fs.WriteStream
       try {
@@ -782,6 +849,9 @@ export class DownloadEngine {
         return
       }
       run.stream = stream
+      // 已交给 stream.write 但尚未确认落盘的字节数：cursor 只在 write 回调确认后推进，
+      // 写失败时 cursor 停在上一次已确认落盘的偏移，重试从该偏移续写，不会留数据空洞。
+      let inflight = 0
       stream.on('error', () => this.onSegmentFailure(task, run, 'write-failed'))
       stream.on('drain', () => {
         try {
@@ -794,15 +864,25 @@ export class DownloadEngine {
         if (run.settled || task.paused || task.cancelled) return
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any)
         if (buf.length === 0) return
-        const remaining = segmentLength(seg) - seg.cursor
+        const remaining = segmentLength(seg) - seg.cursor - inflight
         if (remaining <= 0) return
         const data = buf.length > remaining ? buf.subarray(0, remaining) : buf
-        seg.cursor += data.length
-        task.record.receivedBytes = sumCursor(task.meta)
+        inflight += data.length
+        task.record.receivedBytes = sumCursor(task.meta) + inflight
         let ok = true
         try {
-          ok = stream.write(data)
+          ok = stream.write(data, (err) => {
+            if (run.settled) return
+            if (err) {
+              this.onSegmentFailure(task, run, 'write-failed')
+              return
+            }
+            inflight -= data.length
+            seg.cursor += data.length
+            task.record.receivedBytes = sumCursor(task.meta) + inflight
+          })
         } catch {
+          inflight -= data.length
           this.onSegmentFailure(task, run, 'write-failed')
           return
         }
@@ -816,12 +896,13 @@ export class DownloadEngine {
       })
       res.on('end', () => {
         if (run.settled) return
-        if (seg.cursor < segmentLength(seg)) {
-          this.onSegmentFailure(task, run, 'incomplete')
-          return
-        }
         const finish = (): void => {
           if (run.settled) return
+          // 写入回调全部落定后 cursor 才可信：不足则视为不完整，重试补齐
+          if (seg.cursor < segmentLength(seg)) {
+            this.onSegmentFailure(task, run, 'incomplete')
+            return
+          }
           run.settled = true
           task.active.delete(run.index)
           task.retryCount.delete(run.index)
@@ -845,7 +926,12 @@ export class DownloadEngine {
     }
 
     if (status === 200) {
-      // probe 说支持 Range，但分片请求被回以 200（服务端不一致）→ 交回 Chromium
+      // probe 说支持 Range，但分片请求被回以 200（服务端不一致）→ 显式销毁该响应并交回 Chromium
+      try {
+        res.destroy?.()
+      } catch {
+        // ignore
+      }
       this.abortActive(task)
       this.triggerFallback(task, 'range-unsupported')
       return
