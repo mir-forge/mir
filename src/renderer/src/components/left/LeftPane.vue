@@ -228,10 +228,14 @@
         type="button"
         :title="versionPillTitle"
         :aria-label="versionPillTitle"
-        :aria-busy="updaterStatus === 'checking' || updaterStatus === 'downloading'"
+        :aria-busy="updaterStatus === 'checking' || updaterStatus === 'downloading' || updaterStatus === 'extracting'"
         @click="onVersionPillClick"
       >
-        <span v-if="updaterStatus === 'checking'" class="pill-spinner" aria-hidden="true" />
+        <span
+          v-if="updaterStatus === 'checking' || ((updaterStatus === 'downloading' || updaterStatus === 'extracting') && downloadProgress === null)"
+          class="pill-spinner"
+          aria-hidden="true"
+        />
         <span
           v-else-if="updaterStatus === 'available' || updaterStatus === 'ready'"
           class="pill-dot"
@@ -570,13 +574,38 @@ function openRemoteSession(): void {
   activateView({ kind: 'mir' }, { userInitiated: true })
 }
 
-type VersionPillStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'error'
+type VersionPillStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'extracting' | 'ready' | 'error'
 
 const currentVersion = ref('')
 const updaterStatus = ref<VersionPillStatus>('idle')
 const targetVersion = ref('')
 const downloadProgress = ref<number | null>(null)
 const updaterErrorMsg = ref('')
+
+// 下载发起但还没收到首字节时的等待计时（用于 title 提示已耗时，避免「0% 僵死」观感）
+const updaterWaitSeconds = ref(0)
+let updaterWaitTimer: ReturnType<typeof setInterval> | null = null
+
+function stopUpdaterWaitTimer(): void {
+  if (updaterWaitTimer) {
+    clearInterval(updaterWaitTimer)
+    updaterWaitTimer = null
+  }
+  updaterWaitSeconds.value = 0
+}
+
+watch([updaterStatus, downloadProgress], ([status, progress]) => {
+  const waiting = (status === 'downloading' || status === 'extracting') && progress === null
+  if (!waiting) {
+    stopUpdaterWaitTimer()
+    return
+  }
+  if (updaterWaitTimer) return
+  updaterWaitSeconds.value = 0
+  updaterWaitTimer = setInterval(() => {
+    updaterWaitSeconds.value += 1
+  }, 1000)
+})
 
 let offUpdaterEvent: (() => void) | null = null
 let updaterResetTimer: ReturnType<typeof setTimeout> | null = null
@@ -607,9 +636,12 @@ const versionPillLabel = computed(() => {
     case 'available':
       return t('updater.pillAvailable', { version: targetVersion.value || '' })
     case 'downloading': {
-      const pct = typeof downloadProgress.value === 'number' ? Math.round(downloadProgress.value) : 0
-      return t('updater.pillDownloading', { progress: pct })
+      // progress 为空 = 刚发起下载、还没收到首字节（连接中），不显示「0%」
+      if (typeof downloadProgress.value !== 'number') return t('updater.pillConnecting')
+      return t('updater.pillDownloading', { progress: Math.round(downloadProgress.value) })
     }
+    case 'extracting':
+      return t('updater.pillExtracting')
     case 'ready':
       if (settingsStore.settings.autoUpdate) {
         return t('updater.pillRestartToUpdate')
@@ -635,9 +667,21 @@ const versionPillTitle = computed(() => {
     case 'available':
       return t('updater.pillTitleAvailable', { version: targetVersion.value || '' })
     case 'downloading': {
-      const pct = typeof downloadProgress.value === 'number' ? Math.round(downloadProgress.value) : 0
-      return t('updater.pillTitleDownloading', { version: targetVersion.value || '', progress: pct })
+      if (typeof downloadProgress.value !== 'number') {
+        return updaterWaitSeconds.value >= 10
+          ? t('updater.pillTitleWaiting', {
+              version: targetVersion.value || '',
+              seconds: updaterWaitSeconds.value
+            })
+          : t('updater.pillTitleConnecting', { version: targetVersion.value || '' })
+      }
+      return t('updater.pillTitleDownloading', {
+        version: targetVersion.value || '',
+        progress: Math.round(downloadProgress.value)
+      })
     }
+    case 'extracting':
+      return t('updater.pillTitleExtracting', { version: targetVersion.value || '' })
     case 'ready':
       return settingsStore.settings.autoUpdate
         ? t('updater.pillTitleReadyAuto', { version: targetVersion.value || '' })
@@ -655,7 +699,7 @@ async function onVersionPillClick(): Promise<void> {
     await window.electronAPI.applyUpdate()
     return
   }
-  if (updaterStatus.value === 'checking' || updaterStatus.value === 'downloading') {
+  if (updaterStatus.value === 'checking' || updaterStatus.value === 'downloading' || updaterStatus.value === 'extracting') {
     return
   }
   clearUpdaterResetTimer()
@@ -717,8 +761,9 @@ onMounted(() => {
       case 'extracting':
         clearUpdaterResetTimer()
         if (event.version) targetVersion.value = event.version
-        downloadProgress.value = typeof event.progress === 'number' ? event.progress : downloadProgress.value
-        updaterStatus.value = 'downloading'
+        // 没有 progress 字段时置空（表示连接中 / 未知进度），不要沿用上一步的百分比
+        downloadProgress.value = typeof event.progress === 'number' ? event.progress : null
+        updaterStatus.value = event.status === 'extracting' ? 'extracting' : 'downloading'
         break
       case 'ready':
         clearUpdaterResetTimer()
@@ -788,6 +833,7 @@ onUnmounted(() => {
   offUpdaterEvent?.()
   offUpdaterEvent = null
   clearUpdaterResetTimer()
+  stopUpdaterWaitTimer()
 })
 
 // Discriminated union: `type` determines what `data` is, so template guards
@@ -2253,7 +2299,8 @@ function cancelEdit() { editing.value = false }
   color: var(--text-accent);
   background: var(--accent-soft);
 }
-.left-version-pill.is-downloading {
+.left-version-pill.is-downloading,
+.left-version-pill.is-extracting {
   color: var(--text-accent);
   background: var(--accent-soft);
   cursor: default;
