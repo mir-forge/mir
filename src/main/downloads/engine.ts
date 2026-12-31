@@ -28,8 +28,8 @@ import {
 } from '../../shared/downloadEngine'
 import { probe, type ProbeRequestLike, type ProbeResult } from './probe'
 import * as metaStore from './metaStore'
+import { BROWSER_PARTITION } from '../../shared/browserSession'
 
-const BROWSER_PARTITION = 'persist:browser'
 const SPEED_SAMPLE_MS = 250
 const META_SAVE_THROTTLE_MS = 2000
 const PROBE_TIMEOUT_MS = 10000

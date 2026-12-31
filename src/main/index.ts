@@ -43,6 +43,7 @@ import { initBrowserDownloads, type PopupTracker } from './browserDownloads'
 import { downloadEngine } from './downloads/engine'
 import { forgetWebviewThrottle, initWebviewThrottle, markWebviewCdpAttached, reapplyWebviewThrottle } from './webviewThrottle'
 import { applyGlobalProxy } from './proxy'
+import { BROWSER_PARTITION } from '../shared/browserSession'
 import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
 import {
   getRestoredWindowBounds,
@@ -98,7 +99,7 @@ protocol.registerSchemesAsPrivileged([
 
 function setupBrowserSession(): void {
   // Pre-create the partition session to ensure service worker storage works
-  session.fromPartition('persist:browser', { cache: true })
+  session.fromPartition(BROWSER_PARTITION, { cache: true })
 }
 
 // Track popup BrowserWindows opened from <webview> so we can close blank
@@ -257,8 +258,16 @@ function buildWebviewContextMenu(
 
 let mainWindow: BrowserWindow | null = null
 
+// session 级监听（setPermissionRequestHandler / webRequest.onHeadersReceived）是单 listener、
+// 后注册会覆盖先注册的。多个 webview 共享 persist:browser 时每个 webview 都会触发
+// web-contents-created，这里按 session 去重，保证只注册一次（也给 browserRequestFilter 的
+// onBeforeRequest 留出不被覆盖的空间）。
+const configuredWebviewSessions = new WeakSet<Electron.Session>()
+
 function configureWebviewSession(webContents: Electron.WebContents): void {
   const ses = webContents.session
+  if (configuredWebviewSessions.has(ses)) return
+  configuredWebviewSessions.add(ses)
 
   // Allow all permission requests (Service Worker, notifications, etc.)
   ses.setPermissionRequestHandler((_wc, _permission, callback) => {
@@ -625,7 +634,7 @@ app.whenReady().then(async () => {
   applyAppIconSetting(startupAppIcon)
 
   setupBrowserSession()
-  void applyGlobalProxy()
+  await applyGlobalProxy()
   initBrowserDownloads(() => mainWindow, popupTracker)
   setupMenu()
   setupIpcHandlers()
