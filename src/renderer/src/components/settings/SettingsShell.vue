@@ -1,18 +1,18 @@
 <template>
   <div
     class="shell-backdrop"
-    :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen }"
+    :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen, 'is-workspace': workspaceSurface }"
     @click.self="onBackdropClick"
   >
     <div
       class="shell-panel"
-      :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen }"
-      role="dialog"
-      aria-modal="true"
+      :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen, 'is-workspace': workspaceSurface }"
+      :role="workspaceSurface ? undefined : 'dialog'"
+      :aria-modal="workspaceSurface ? undefined : 'true'"
       :aria-label="t('common.settings')"
     >
-      <!-- Top bar -->
-      <header class="shell-topbar">
+      <!-- Top bar（workspace 模式隐藏：不是模态窗了，返回 / 实时预览 挪到目录栏顶部） -->
+      <header v-if="!workspaceSurface" class="shell-topbar">
         <div class="shell-topbar-left">
           <span class="shell-logo"><Icon name="sliders" :size="14" /></span>
           <span class="shell-title">{{ t('common.settings') }}</span>
@@ -55,7 +55,30 @@
 
       <div class="shell-body">
         <!-- Left navigation -->
-        <aside v-if="!livePreview" class="shell-nav">
+        <aside v-if="!livePreview" class="shell-nav" :class="{ 'is-workspace': workspaceSurface }">
+          <!-- workspace 模式：目录栏顶部一行「← 返回」+ 实时预览 eye（topbar 已隐藏） -->
+          <div v-if="workspaceSurface" class="shell-nav-top">
+            <button
+              type="button"
+              class="shell-back-btn"
+              :title="t('settingsV2.nav.back')"
+              @click="close"
+            >
+              <Icon name="chevron-left" :size="14" />
+              <span>{{ t('settingsV2.nav.back') }}</span>
+            </button>
+            <button
+              type="button"
+              class="shell-icon-btn"
+              :class="{ active: livePreview }"
+              :title="t('settingsV2.livePreview.toggle')"
+              :aria-label="t('settingsV2.livePreview.toggle')"
+              @click="toggleLivePreview"
+            >
+              <Icon name="eye" :size="14" />
+            </button>
+          </div>
+
           <div class="shell-search">
             <Icon name="search" :size="13" class="shell-search-icon" />
             <input
@@ -279,6 +302,11 @@ import { moduleForRoute, type SettingsModuleEntry } from './modules'
 
 const emit = defineEmits<{ close: [] }>()
 
+/**
+ * 'overlay'（默认）= 全屏模态浮层；'workspace' = 占用中间主区（App.vue 把它挂在 .center-pane 里）。
+ */
+const props = withDefaults(defineProps<{ mode?: 'overlay' | 'workspace' }>(), { mode: 'overlay' })
+
 const { t } = useI18n()
 const uiStore = useUIStore()
 const settingsStore = useSettingsStore()
@@ -287,6 +315,13 @@ const remoteStore = useRemoteStore()
 
 const route = computed<SettingsRoute>(() => uiStore.settingsRoute)
 const livePreview = computed(() => uiStore.settingsLivePreview)
+const workspace = computed(() => props.mode === 'workspace')
+/**
+ * 真正「占用中间主区」的形态：workspace 且未开实时预览。
+ * live preview 下设置退化成右侧 440px 浮栏（旧的 .is-live 行为），中心区不被替换，
+ * 所以那时不套 workspace 表面样式（topbar / 关闭 / 圆角阴影全部回到浮栏形态）。
+ */
+const workspaceSurface = computed(() => workspace.value && !livePreview.value)
 const settings = computed(() => settingsStore.settings)
 
 const fullscreen = ref(false)
@@ -429,7 +464,8 @@ function toggleLivePreview() {
 }
 
 function onBackdropClick() {
-  if (livePreview.value) return
+  // workspace 模式下点空白不关设置（它已经铺满中间区，不是遮罩）
+  if (livePreview.value || workspaceSurface.value) return
   close()
 }
 
@@ -577,6 +613,61 @@ onBeforeUnmount(() => {
   width: 440px;
   height: auto;
   border-radius: var(--radius-lg);
+}
+
+/* ── workspace 模式（占用中间主区）─────────────────────────────────────
+   App.vue 把本组件挂在 .center-pane 里（absolute inset:0），所以这里不再是
+   全屏模态遮罩，而是铺满中间区的一块普通表面：无 backdrop-filter、无半透明、
+   无圆角阴影。注意 workspaceSurface 与 livePreview 互斥，.is-live 规则不会被盖掉。 */
+.shell-backdrop.is-workspace {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--bg-primary);
+  backdrop-filter: none;
+  animation: none;
+}
+
+.shell-panel.is-workspace {
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-primary);
+  animation: none;
+  transition: none;
+}
+
+.shell-nav.is-workspace {
+  width: 208px;
+}
+
+/* 目录栏顶部：← 返回 + 实时预览 eye（workspace 模式下 topbar 隐藏） */
+.shell-nav-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.shell-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 2px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.shell-back-btn:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text-accent);
+  border-radius: var(--radius-sm);
 }
 
 .shell-topbar {

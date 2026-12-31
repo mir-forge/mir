@@ -2004,6 +2004,7 @@
         "system": "System & Data"
       },
       "nav": {
+        "back": "Back",
         "overview": "Overview",
         "general": "General",
         "appearance": "Appearance",

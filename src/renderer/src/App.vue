@@ -12,8 +12,12 @@
       <div v-show="!layout.leftCollapsed" class="splitter" :class="{ dragging: draggingSide === 'left' }" @mousedown="startResize('left', $event)" />
 
       <!-- Center pane -->
-      <div class="center-pane" style="flex:1;min-width:0">
+      <div class="center-pane" :class="{ 'is-settings-open': settingsReplacesCenter }" style="flex:1;min-width:0">
         <CenterPane v-if="startupReady" />
+        <!-- 设置打开时占用「中间主区」（状态 B：项目列表 → 设置目录 208px → 设置内容 → 右栏）。
+             设置只替换「会话列表 + 对话窗口」这两段，最左项目列表与最右右栏两态都保留。
+             CenterPane 不卸载、不改 DOM 顺序，只用 CSS visibility 隐藏（见下方样式）。 -->
+        <SettingsOverlay v-if="uiStore.overlayMode" mode="workspace" @close="uiStore.closeOverlay()" />
       </div>
 
       <!-- Splitter R -->
@@ -40,7 +44,7 @@
      </ToastHost>
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
-     <SettingsOverlay v-if="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
+     <!-- 设置不再挂在这里（全局浮层区）：它已改为占用中间主区，见 .center-pane 内的 SettingsOverlay。 -->
   </div>
 </template>
 
@@ -122,6 +126,15 @@ const showPalette = ref(false)
 const showQuickOpen = ref(false)
 const showWorkspaces = ref(false)
 const startupReady = ref(false)
+
+/**
+ * 设置是否「占用中间主区」（替换会话列表 + 对话窗口）。
+ *
+ * live preview 时设置退化为右侧 440px 浮栏、主界面保持可交互，所以那时不替换中间区。
+ */
+const settingsReplacesCenter = computed(
+  () => uiStore.overlayMode === 'settings' && !uiStore.settingsLivePreview
+)
 
 provide('showPalette', showPalette)
 
@@ -837,6 +850,20 @@ onUnmounted(() => {
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-1);
 }
+.center-pane {
+  /* 设置层（SettingsOverlay mode="workspace"）以 absolute inset:0 覆盖在中间区之上 */
+  position: relative;
+}
+
+/* 设置打开（状态 B）时隐藏中间区内容。
+   只能用 visibility（与 CenterPane 的 .browser-panel-hidden / .standalone-hidden 同一套约定）：
+   严禁改成 display: none 或 v-show —— 那会把 <webview> 从渲染树摘掉，guest 进程的
+   compositor 状态随之销毁，切回对话要整页重载（用户明确禁止）。 */
+.center-pane.is-settings-open :deep(.center-pane-inner) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .left-pane {
   flex-shrink: 0;
   background: var(--bg-secondary);
