@@ -18,7 +18,6 @@ import type {
 } from '../shared/browserDownloads'
 
 import { BROWSER_PARTITION } from '../shared/browserSession'
-export { BROWSER_PARTITION }
 export const MAX_PERSISTED_DOWNLOADS = 100
 const BROADCAST_THROTTLE_MS = 200
 const STORE_KEY = 'browserDownloads'

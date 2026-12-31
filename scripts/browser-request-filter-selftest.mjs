@@ -232,6 +232,51 @@ function runTests(mod, label = 'real') {
     JSON.stringify(stats1)
   )
 
+  /* T1b frameUrl 映射：referrer 优先，缺省回退 frame.url，都没有则字段缺省 */
+  const t1FrameDetails = []
+  mod.addRequestFilter('plugin.frame', {
+    id: 'capture',
+    handler: (d) => {
+      t1FrameDetails.push(d)
+    }
+  })
+  invoke(reg, {
+    url: 'https://cdn.example.com/script.js',
+    method: 'GET',
+    resourceType: 'script',
+    webContentsId: 101,
+    referrer: 'https://news.example.com/article'
+  })
+  check(
+    'T1-6 referrer 映射到 details.frameUrl',
+    t1FrameDetails[0] && t1FrameDetails[0].frameUrl === 'https://news.example.com/article',
+    JSON.stringify(t1FrameDetails[0])
+  )
+  invoke(reg, {
+    url: 'https://cdn.example.com/img.png',
+    method: 'GET',
+    resourceType: 'image',
+    webContentsId: 101,
+    referrer: '',
+    frame: { url: 'https://frame.example.com/page' }
+  })
+  check(
+    'T1-7 referrer 为空时回退 frame.url 到 details.frameUrl',
+    t1FrameDetails[1] && t1FrameDetails[1].frameUrl === 'https://frame.example.com/page',
+    JSON.stringify(t1FrameDetails[1])
+  )
+  invoke(reg, {
+    url: 'https://cdn.example.com/a.css',
+    method: 'GET',
+    resourceType: 'stylesheet',
+    webContentsId: 101
+  })
+  check(
+    'T1-8 referrer 与 frame.url 都缺失时 frameUrl 字段缺省',
+    t1FrameDetails[2] && !('frameUrl' in t1FrameDetails[2]),
+    JSON.stringify(t1FrameDetails[2])
+  )
+
   /* T2 非 webview / 无 webContentsId / 未知 webContentsId 一律放行且不调用 handler */
   mod.resetRequestFiltersForTest()
   let t2Calls = 0
@@ -270,6 +315,15 @@ function runTests(mod, label = 'real') {
   check('T3-1 handler 抛错不崩溃且放行', !threw && res3 && res3.cancel !== true, String(res3))
   check('T3-2 抛错的 handler 确实被调用', t3Calls === 1)
   check('T3-3 抛错请求未计入 blocked', !mod.getRequestFilterStats().blocked['plugin.t3'])
+  // P3-2：前一个 handler 抛错只跳过它自己，后续插件仍可 block
+  mod.addRequestFilter('plugin.t3b', { id: 'block', handler: () => 'block' })
+  res = invoke(reg, { url: 'https://x.example.com/', method: 'GET', webContentsId: 101 })
+  check('T3-4 前一个 handler 抛错后，后一个 handler 仍能 block', res && res.cancel === true, JSON.stringify(res))
+  check(
+    'T3-5 后一个插件计入 blocked',
+    mod.getRequestFilterStats().blocked['plugin.t3b'] === 1,
+    JSON.stringify(mod.getRequestFilterStats())
+  )
 
   /* T4 多插件：任一 block 即 block；统计分别计入 */
   mod.resetRequestFiltersForTest()
@@ -330,12 +384,12 @@ function runTests(mod, label = 'real') {
   res = invoke(reg, { url: 'https://x.example.com/', method: 'GET', webContentsId: 101 })
   check('T5-5 removeRequestFilter 摘除生效', res && res.cancel !== true)
   dispose2()
-  // 同 id 重新注册后，旧 dispose 不得摘掉新规则
+  // 同 id 重新注册后，旧 dispose 不得摘掉新规则（新 handler 必须仍生效 → cancel:true）
   const oldDispose = mod.addRequestFilter('plugin.e', { id: 'same', handler: () => 'block' })
-  mod.addRequestFilter('plugin.e', { id: 'same', handler: () => undefined })
+  mod.addRequestFilter('plugin.e', { id: 'same', handler: () => 'block' })
   oldDispose()
   res = invoke(reg, { url: 'https://x.example.com/', method: 'GET', webContentsId: 101 })
-  check('T5-6 同 id 重注册后旧 dispose 不误删新规则', res && res.cancel !== true)
+  check('T5-6 同 id 重注册后旧 dispose 不误删新规则', res && res.cancel === true, JSON.stringify(res))
 
   /* T6 表为空直接放行（不遍历、不计 evaluated） */
   mod.resetRequestFiltersForTest()
@@ -415,7 +469,7 @@ const MUTATIONS = [
     name: 'M2 异常放行改成异常时 block',
     expect: 'T3-1',
     transform: (src) => {
-      const target = 'logHandlerErrorThrottled(`${pluginId}:${entry.spec.id}`, err)\n        return {}'
+      const target = 'logHandlerErrorThrottled(`${pluginId}:${entry.spec.id}`, err)\n        continue'
       assert.ok(src.includes(target), 'M2 anchor not found')
       return src.replace(
         target,
@@ -430,6 +484,175 @@ const MUTATIONS = [
       const target = 'if (entry.matchers && !entry.matchers.some((re) => re.test(info.url))) continue'
       assert.ok(src.includes(target), 'M3 anchor not found')
       return src.replace(target, '/* mutation: urls filter removed */')
+    }
+  },
+  {
+    name: 'M4 去掉 frameUrl 映射（恒 undefined）',
+    expect: 'T1-6',
+    transform: (src) => {
+      const target =
+        "  const frameUrl =\n    (typeof details.referrer === 'string' && details.referrer) ||\n    (frame && typeof frame.url === 'string' && frame.url) ||\n    undefined"
+      assert.ok(src.includes(target), 'M4 anchor not found')
+      return src.replace(target, '  const frameUrl = undefined')
+    }
+  },
+  {
+    name: 'M5 dispose 守卫改成无条件删除（同 id 误删新规则）',
+    expect: 'T5-6',
+    transform: (src) => {
+      const target = 'if (current.get(spec.id) === entry) {'
+      assert.ok(src.includes(target), 'M5 anchor not found')
+      return src.replace(target, 'if (true) {')
+    }
+  }
+]
+
+function extractFunctionBody(src, name) {
+  const start = src.indexOf(`function ${name}(`)
+  if (start === -1) return null
+  // 先跳过参数列表（括号配对），再定位函数体起始 `{`（跳过返回类型里的 `{ ... }`）
+  const paramOpen = src.indexOf('(', start)
+  if (paramOpen === -1) return null
+  let parenDepth = 0
+  let paramClose = -1
+  for (let i = paramOpen; i < src.length; i++) {
+    if (src[i] === '(') parenDepth++
+    else if (src[i] === ')') {
+      parenDepth--
+      if (parenDepth === 0) {
+        paramClose = i
+        break
+      }
+    }
+  }
+  if (paramClose === -1) return null
+  let open = -1
+  for (let i = paramClose + 1; i < src.length; i++) {
+    if (src[i] === '{') {
+      // 返回类型字面量是同一行内联的；函数体 `{` 后面紧跟换行
+      const next = src[i + 1]
+      if (next === '\n' || next === '\r') {
+        open = i
+        break
+      }
+    }
+  }
+  if (open === -1) return null
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return src.slice(open, i + 1)
+    }
+  }
+  return null
+}
+
+/** L0 三项的静态门禁（直接读源码字符串，不依赖打包/运行环境） */
+function runStaticChecks(indexSrc, pluginsSrc) {
+  const failures = []
+  let passed = 0
+  const check = (id, cond, detail = '') => {
+    if (cond) {
+      passed++
+      console.log(`  PASS  ${id}`)
+    } else {
+      failures.push({ id, detail })
+      console.error(`  FAIL  ${id}${detail ? ` -> ${detail}` : ''}`)
+    }
+  }
+
+  // G1 applyGlobalProxy 必须 await 且早于 createWindow()
+  const whenReadyIdx = indexSrc.indexOf('app.whenReady()')
+  const awaitCallIdx = indexSrc.indexOf('await applyGlobalProxy()')
+  const createCallIdx = whenReadyIdx !== -1 ? indexSrc.indexOf('createWindow()', whenReadyIdx) : -1
+  check(
+    'G1-1 index.ts 的 applyGlobalProxy() 调用带 await（不是 void）',
+    awaitCallIdx !== -1 && !/\bvoid\s+applyGlobalProxy\(\)/.test(indexSrc),
+    `awaitIdx=${awaitCallIdx}`
+  )
+  check(
+    'G1-2 await applyGlobalProxy() 在 whenReady 内且早于 createWindow() 调用',
+    whenReadyIdx !== -1 &&
+      createCallIdx !== -1 &&
+      awaitCallIdx > whenReadyIdx &&
+      awaitCallIdx < createCallIdx,
+    `whenReady=${whenReadyIdx} await=${awaitCallIdx} createWindow=${createCallIdx}`
+  )
+
+  // G2 configureWebviewSession 的 session 级监听在 WeakSet 去重分支之后
+  const cfgBody = extractFunctionBody(indexSrc, 'configureWebviewSession')
+  const hasWeakSet = /const configuredWebviewSessions = new WeakSet/.test(indexSrc)
+  const dedupeIdx = cfgBody ? cfgBody.indexOf('configuredWebviewSessions.has(ses)') : -1
+  const addIdx = cfgBody ? cfgBody.indexOf('configuredWebviewSessions.add(ses)') : -1
+  const permIdx = cfgBody ? cfgBody.indexOf('setPermissionRequestHandler') : -1
+  const hdrIdx = cfgBody ? cfgBody.indexOf('onHeadersReceived') : -1
+  check(
+    'G2-1 configureWebviewSession 存在 WeakSet 去重与早退',
+    hasWeakSet && cfgBody !== null && dedupeIdx !== -1 && addIdx !== -1,
+    `weakset=${hasWeakSet} dedupe=${dedupeIdx} add=${addIdx}`
+  )
+  check(
+    'G2-2 setPermissionRequestHandler / onHeadersReceived 都在去重之后',
+    cfgBody !== null &&
+      permIdx !== -1 &&
+      hdrIdx !== -1 &&
+      dedupeIdx !== -1 &&
+      addIdx !== -1 &&
+      dedupeIdx < permIdx &&
+      dedupeIdx < hdrIdx &&
+      addIdx < permIdx &&
+      addIdx < hdrIdx,
+    `dedupe=${dedupeIdx} add=${addIdx} perm=${permIdx} hdr=${hdrIdx}`
+  )
+
+  // G3 openPluginAuthWindow 自定义 partition 同步当前代理
+  const authBody = extractFunctionBody(pluginsSrc, 'openPluginAuthWindow')
+  const partIdx = authBody ? authBody.indexOf('if (options.partition)') : -1
+  const proxyIdx = authBody
+    ? authBody.indexOf('setProxy(toElectronProxyConfig(getCurrentProxyConfig()))')
+    : -1
+  const winIdx = authBody ? authBody.indexOf('new BrowserWindow(') : -1
+  check('G3-1 openPluginAuthWindow 有 options.partition 分支', partIdx !== -1)
+  check(
+    'G3-2 有 partition 时在建窗口前 setProxy(toElectronProxyConfig(getCurrentProxyConfig()))',
+    partIdx !== -1 && proxyIdx !== -1 && winIdx !== -1 && proxyIdx > partIdx && proxyIdx < winIdx,
+    `part=${partIdx} proxy=${proxyIdx} win=${winIdx}`
+  )
+
+  return { passed, failures }
+}
+
+const STATIC_MUTATIONS = [
+  {
+    name: 'SM1 applyGlobalProxy 改回 void（不 await）',
+    target: 'index',
+    expect: 'G1-1',
+    transform: (src) => {
+      assert.ok(src.includes('await applyGlobalProxy()'), 'SM1 anchor not found')
+      return src.replace('await applyGlobalProxy()', 'void applyGlobalProxy()')
+    }
+  },
+  {
+    name: 'SM2 去掉 configureWebviewSession 的 WeakSet 去重早退',
+    target: 'index',
+    expect: 'G2-2',
+    transform: (src) => {
+      const target = '  if (configuredWebviewSessions.has(ses)) return\n'
+      assert.ok(src.includes(target), 'SM2 anchor not found')
+      return src.replace(target, '')
+    }
+  },
+  {
+    name: 'SM3 去掉 authWindow 自定义 partition 的 setProxy 同步',
+    target: 'plugins',
+    expect: 'G3-2',
+    transform: (src) => {
+      const target = '      await authSession.setProxy(toElectronProxyConfig(getCurrentProxyConfig()))\n'
+      assert.ok(src.includes(target), 'SM3 anchor not found')
+      return src.replace(target, '')
     }
   }
 ]
@@ -521,8 +744,35 @@ try {
     }
   }
 
+  // T9 L0 静态门禁（applyGlobalProxy await / configureWebviewSession 去重 / authWindow 代理同步）
+  console.log('[browser-request-filter-selftest] L0 静态门禁：')
+  const indexSrc = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
+  const pluginsSrc = readFileSync(join(root, 'src/main/plugins.ts'), 'utf8')
+  const staticMain = runStaticChecks(indexSrc, pluginsSrc)
+  totalPassed += staticMain.passed
+  totalFailed += staticMain.failures.length
+
+  console.log('[browser-request-filter-selftest] L0 静态门禁变异自证：')
+  for (const sm of STATIC_MUTATIONS) {
+    const mutated = sm.transform(sm.target === 'index' ? indexSrc : pluginsSrc)
+    assert.notEqual(mutated, sm.target === 'index' ? indexSrc : pluginsSrc, `${sm.name} must change source`)
+    const res = runStaticChecks(
+      sm.target === 'index' ? mutated : indexSrc,
+      sm.target === 'plugins' ? mutated : pluginsSrc
+    )
+    const hit = res.failures.some((f) => f.id === sm.expect || f.id.startsWith(sm.expect + ' '))
+    if (hit) {
+      mutationCaught++
+      totalPassed++
+      console.log(`  PASS  ${sm.name} -> 命中预期失败断言 ${sm.expect}（共 ${res.failures.length} 条失败）`)
+    } else {
+      totalFailed++
+      console.error(`  FAIL  ${sm.name} -> 未命中预期失败断言 ${sm.expect}（闸没变红 = 断言是摆设）`)
+    }
+  }
+
   console.log(
-    `[browser-request-filter-selftest] 断言总数 ${totalPassed + totalFailed}，通过 ${totalPassed}，失败 ${totalFailed}，变异自证 ${mutationCaught}/${MUTATIONS.length}`
+    `[browser-request-filter-selftest] 断言总数 ${totalPassed + totalFailed}，通过 ${totalPassed}，失败 ${totalFailed}，变异自证 ${mutationCaught}/${MUTATIONS.length + STATIC_MUTATIONS.length}`
   )
   if (totalFailed > 0) {
     console.error('FAILED (browser-request-filter-selftest)')

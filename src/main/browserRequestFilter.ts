@@ -110,7 +110,13 @@ function dispatchRequest(details: Electron.OnBeforeRequestListenerDetails): Elec
 
   evaluatedCount += 1
   const tabNo = tabNoOfWebContents(wcId)
-  const frameUrl = (details as { frameUrl?: string }).frameUrl
+  // Electron 的 OnBeforeRequestListenerDetails 没有 frameUrl 字段（只有 referrer 与 frame）：
+  // 优先取 referrer，缺失时回退到请求所在 frame 的 URL；两者都取不到则省略该字段。
+  const frame = details.frame as { url?: unknown } | null | undefined
+  const frameUrl =
+    (typeof details.referrer === 'string' && details.referrer) ||
+    (frame && typeof frame.url === 'string' && frame.url) ||
+    undefined
   const info: RequestFilterDetails = {
     url: details.url,
     method: details.method || 'GET',
@@ -127,9 +133,9 @@ function dispatchRequest(details: Electron.OnBeforeRequestListenerDetails): Elec
       try {
         verdict = entry.spec.handler(info)
       } catch (err) {
-        // 异常即放行：规则异常绝不能导致全站白屏
+        // 异常即放行：规则异常绝不能导致全站白屏（只跳过出错的那个 handler，后续插件照常评估）
         logHandlerErrorThrottled(`${pluginId}:${entry.spec.id}`, err)
-        return {}
+        continue
       }
       if (verdict === 'block') {
         blockedCounts[pluginId] = (blockedCounts[pluginId] ?? 0) + 1
