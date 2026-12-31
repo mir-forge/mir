@@ -649,9 +649,11 @@ export class TaskStore {
    *
    * 判据全部来自账本自身字段，不依赖 ACP 会话实时状态（TaskStore 无会话注册表）：
    * - 派发时 taskCoordinator 写入 `attempt.startedAt`；
-   * - Worker 轮次真正开始（`prompt-start`）时 `confirmDispatchTurnStart` 写入 `attempt.confirmedAt`；
+   * - Worker 本轮开始（`prompt-start`）时 `confirmDispatchTurnStart` 写入/重写 `attempt.confirmedAt`
+   *   （旧值早于等于最近一轮结束时视为陈旧并重写）；
    * - 本轮结束（`prompt-end`）时 taskCoordinator 写入 `lastTurn.at`（重新派发只重置
-   *   attempt，**不清** lastTurn，因此必须用「lastTurn.at 与本轮起点比较」而不是「lastTurn 是否存在」）。
+   *   attempt，**不清** lastTurn，因此必须用「lastTurn.at 与本轮起点比较」而不是「lastTurn 是否存在」）；
+   *   任务处于 `blocked(approval)` 期间的本轮结束由 `recordBlockedTurnEnd` 同样落 `lastTurn`。
    *
    * 于是：本轮起点存在，且没有晚于（含等于）本轮起点的 lastTurn → 本轮还没结束 → 正在执行。
    * 本轮起点取 `confirmedAt ?? startedAt`：即使 prompt-start 事件丢了（`confirmedAt` 为空），
@@ -674,9 +676,52 @@ export class TaskStore {
       .map((t) => t?.goal || t?.taskId || '上游任务')
   }
 
+  /**
+   * 子步骤进度统计（编排父任务的副标题用）。
+   * 口径与 `reconcileParentRequirement` 一致：按 `parentTaskId` 归属。
+   */
+  private childStepTally(
+    task: AssistantTask
+  ): { total: number; done: number; running: number; blocked: number; paused: number } | null {
+    const children = this.tasks.filter((t) => t.parentTaskId === task.taskId)
+    if (children.length === 0) return null
+    return {
+      total: children.length,
+      done: children.filter((c) => c.status === 'done').length,
+      running: children.filter((c) => c.status === 'working').length,
+      blocked: children.filter((c) => c.status === 'blocked').length,
+      paused: children.filter((c) => c.status === 'paused').length
+    }
+  }
+
+  /**
+   * 编排父任务（典型：`kind='requirement'` 的需求单）：
+   * 自身从未被派发过（无 executor 会话、无 attempt 起点），`working` 状态完全来自子步骤运行
+   * （`reconcileParentRequirement` 给它们写的就是 `waitingOn='worker'`）。
+   */
+  private isOrchestratorWaitingOnSteps(task: AssistantTask): boolean {
+    if (task.executorSessionId) return false
+    const ownStart = task.attempt.startedAt ?? task.attempt.confirmedAt
+    if (ownStart != null) return false
+    return this.childStepTally(task) !== null
+  }
+
   queueInfo(task: AssistantTask): Pick<AssistantTaskView, 'queueState' | 'queueText' | 'queueToken'> {
     if (task.status === 'working') {
-      // 等依赖的 working 任务（例如父需求单等待子步骤）：不能写成「等待 Worker 执行」
+      // 编排父任务（需求单）的 working 来自子步骤运行，必须说「子步骤」，不能说成「等待 Worker 执行」
+      if (this.isOrchestratorWaitingOnSteps(task)) {
+        const steps = this.childStepTally(task)!
+        const parts = [`${steps.done}/${steps.total} 步已完成`]
+        if (steps.running > 0) parts.push(`${steps.running} 个运行中`)
+        if (steps.blocked > 0) parts.push(`${steps.blocked} 个阻塞`)
+        if (steps.paused > 0) parts.push(`${steps.paused} 个已暂停`)
+        return {
+          queueState: 'dispatched',
+          queueText: `子步骤执行中：${parts.join('，')}`,
+          queueToken: null
+        }
+      }
+      // 等依赖的 working 任务：不能写成「等待 Worker 执行」
       if (task.waitingOn === 'dependency') {
         const pending = this.pendingDependencyLabels(task)
         return {
@@ -1309,18 +1354,49 @@ export class TaskStore {
     return { ...task }
   }
 
+  /**
+   * Worker 轮次真正开始（`prompt-start`）时落「本轮起点」`attempt.confirmedAt`。
+   *
+   * 不只在首次写入：若已记录的 `confirmedAt` 已**陈旧**（早于或等于最近一轮的结束时刻
+   *  `lastTurn.at`），说明上一轮已结束、这是一轮**新**的开始（典型：用户/系统在恢复后的会话里续话、
+   *  `blocked(environment)` 在 prompt-start 被自动解除后回到 working），必须重写为当前时刻，
+   * 否则 {@link isWorkerTurnRunning} 会把这个真正在跑的新轮误判成「已结束 → 等待 Worker 执行」。
+   */
   confirmDispatchTurnStart(sessionId: string, at = Date.now()): number {
     let confirmed = 0
     for (const task of this.tasks) {
-      if (task.status === 'working' && task.executorSessionId === sessionId && !task.attempt.confirmedAt) {
-        task.attempt.confirmedAt = at
-        task.revision += 1
-        task.updatedAt = at
-        confirmed += 1
-      }
+      if (task.status !== 'working' || task.executorSessionId !== sessionId) continue
+      const current = task.attempt.confirmedAt
+      const lastTurnAt = task.lastTurn?.at
+      const stale = current == null || (typeof lastTurnAt === 'number' && lastTurnAt >= current)
+      if (!stale) continue
+      task.attempt.confirmedAt = at
+      task.revision += 1
+      task.updatedAt = at
+      confirmed += 1
     }
     if (confirmed > 0) this.save()
     return confirmed
+  }
+
+  /**
+   * 只落「一轮 Worker 已结束」的事实（写 `lastTurn`）而**不改任务状态**。
+   *
+   * 用途：任务处于 `blocked(waitingOn='approval')`（等待权限审批）期间收到 `prompt-end`。
+   * 状态机没有 blocked 自环，`transitionTask` 写不进去，但这一轮确实已经结束：
+   * 若丢弃该事实，审批通过后 `permission-resolved` 把任务恢复成 `working` 时，
+   * `confirmedAt` 仍晚于陈旧的 `lastTurn.at`，卡片会**长期**误报「Worker 执行中」而实际没有轮次在跑。
+   *
+   * 只对 `blocked` 任务生效：其他状态请走 `transitionTask`，避免两条写入路径重叠。
+   */
+  recordBlockedTurnEnd(taskId: string, lastTurn: AssistantTaskTurnSummary, at = Date.now()): boolean {
+    const task = this.getTask(taskId)
+    if (!task || task.status !== 'blocked') return false
+    task.lastTurn = lastTurn
+    task.revision += 1
+    task.updatedAt = at
+    this.save()
+    return true
   }
 
   markReadyNotified(taskId: string, readyAt: number): void {

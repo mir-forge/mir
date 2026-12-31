@@ -804,12 +804,13 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
   if (event.type === 'prompt-start') {
     if (event.sessionId !== assistantId) {
       workerReplyBuffer.set(event.sessionId, '')
-      s.confirmDispatchTurnStart(event.sessionId)
       // Worker 轮次真正开始（首次派发 / retry_now 重启 / 用户在 Worker 会话里续话）：
       // 若该任务此前被**系统**写成 blocked(environment)，此时它的阻塞原因已经过期，自动解除。
-      // 顺序很重要：先恢复成 working，后面 prompt-end 的 workingTasks 过滤才会命中，
-      // worker_idle 唤醒与 lastTurn 才写得进去。
+      // 顺序很重要：先恢复成 working（否则 confirmDispatchTurnStart 会因为任务仍是 blocked 而跳过，
+      // 新一轮在跑却落不下本轮起点；同时后面 prompt-end 的 workingTasks 过滤才会命中，
+      // worker_idle 唤醒与 lastTurn 才写得进去），再落本轮起点 confirmedAt。
       restoreSystemBlockedTaskOnTurnStart(event.sessionId, event.taskId)
+      s.confirmDispatchTurnStart(event.sessionId)
     }
     return
   }
@@ -827,6 +828,34 @@ async function onAcpEvent(event: AcpEvent): Promise<void> {
         ? `${rawReply.slice(0, 600)}…（已截断，完整内容请调用 mir_read_agent 查看）`
         : rawReply
     workerReplyBuffer.delete(event.sessionId)
+
+    // 等待审批（blocked(waitingOn='approval')）期间本轮已结束：状态机没有 blocked 自环，
+    // transitionTask 写不进去，但这一轮的结束事实必须落账（lastTurn），否则审批通过后
+    // permission-resolved 把任务恢复成 working 时会被误判为「Worker 仍在执行」（永久误报）。
+    // 只记 lastTurn（不改状态、不发唤醒），与 working 分支的 transitionTask 不重叠。
+    const approvalBlockedTasks = s
+      .activeTasks()
+      .filter(
+        (t) =>
+          t.status === 'blocked' &&
+          t.waitingOn === 'approval' &&
+          t.executorSessionId === event.sessionId
+      )
+    if (approvalBlockedTasks.length) {
+      const at = Date.now()
+      for (const task of approvalBlockedTasks) {
+        s.recordBlockedTurnEnd(
+          task.taskId,
+          {
+            at,
+            stopReason: event.stopReason,
+            ...(event.error ? { error: event.error } : {}),
+            ...(replySnippet ? { summary: replySnippet } : {})
+          },
+          at
+        )
+      }
+    }
 
     const workingTasks = s
       .activeTasks()

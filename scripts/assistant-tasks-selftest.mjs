@@ -3499,8 +3499,8 @@ async function run() {
   const confirmIdx = promptStartBlock.indexOf('s.confirmDispatchTurnStart(event.sessionId)')
   const restoreCallIdx = promptStartBlock.indexOf('restoreSystemBlockedTaskOnTurnStart(')
   assert(
-    confirmIdx >= 0 && restoreCallIdx > confirmIdx,
-    '15.7g restore must run after confirmDispatchTurnStart inside prompt-start'
+    confirmIdx >= 0 && restoreCallIdx >= 0 && restoreCallIdx < confirmIdx,
+    '15.7g restore must run before confirmDispatchTurnStart inside prompt-start (否则被自动解除的系统阻塞任务仍是 blocked，落不下本轮起点 confirmedAt，新一轮在跑却会显示「等待 Worker 执行」)'
   )
   const bridgeSrcForRetry = readFileSync(join(root, 'src/main/assistant/bridge.ts'), 'utf8')
   const retryNowIdx = bridgeSrcForRetry.indexOf("if (action === 'retry_now')")
@@ -3837,6 +3837,269 @@ async function run() {
     assert(
       vOpenDep.queueState === 'waiting_dependency' && vOpenDep.queueText.startsWith('排队中：等待 '),
       `17.8 open+dependency keep legacy wording, got ${vOpenDep.queueState} / ${vOpenDep.queueText}`
+    )
+  }
+
+  // 17.9 真实路径：父需求单（kind='requirement'，自身从未派发）+ working 子步骤
+  //      reconcileParentRequirement 给父任务写的是 waitingOn='worker'（不是 dependency），
+  //      副标题必须说「子步骤」，不能说成「等待 Worker 执行」。
+  {
+    const reqStore = new TaskStore(join(workDir, 'queue-text-requirement'))
+    const reqParent = reqStore.createTask({
+      goal: '17.9 需求单：父任务副标题不得写成等待 Worker',
+      kind: 'requirement',
+      acceptance: '子步骤运行时父卡片说子步骤'
+    })
+    const reqStep = reqStore.createTask({
+      goal: '17.9 子步骤：实现',
+      kind: 'step',
+      stage: 'implement',
+      parentTaskId: reqParent.taskId
+    })
+    reqStore.transitionTask(reqStep.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: 'sess-req-179',
+      attempt: { count: 1, lastRequestId: 'req_req179', startedAt: 1_000, confirmedAt: null }
+    })
+    const parentView = reqStore.toView(reqStore.getTask(reqParent.taskId))
+    assert(
+      parentView.status === 'working' && parentView.waitingOn === 'worker',
+      `17.9 reconciled requirement parent must be working/waitingOn=worker (真实写入口径), got ${parentView.status}/${parentView.waitingOn}`
+    )
+    assert(
+      !parentView.queueText.includes('等待 Worker 执行'),
+      `17.9 requirement parent subtitle must not say waiting for worker, got ${parentView.queueText}`
+    )
+    assert(
+      parentView.queueText.includes('子步骤') &&
+        parentView.queueText.includes('0/1 步已完成') &&
+        parentView.queueText.includes('1 个运行中'),
+      `17.9 requirement parent subtitle must carry child-step progress, got ${parentView.queueText}`
+    )
+    // 子步骤完成 → 父需求单转为 open 等待验收（既有口径不变）
+    reqStore.transitionTask(reqStep.taskId, 'done', { summary: '实现完成' })
+    const parentAfterDone = reqStore.toView(reqStore.getTask(reqParent.taskId))
+    assert(
+      parentAfterDone.status === 'open' && parentAfterDone.queueText === '可派发',
+      `17.9 requirement parent should go back to open/可派发 after children finish, got ${parentAfterDone.status} / ${parentAfterDone.queueText}`
+    )
+  }
+
+  // 17.10 边界：lastTurn.at === turnStart 算「本轮已结束」（锁住 < 与 <= 的变异）
+  {
+    const edgeStore = new TaskStore(join(workDir, 'queue-text-boundary'))
+    const E0 = 2_000
+    const e1 = edgeStore.createTask({ goal: '17.10a lastTurn.at === turnStart' })
+    edgeStore.transitionTask(e1.taskId, 'working', {
+      waitingOn: 'worker',
+      executorSessionId: 'sess-edge-a',
+      attempt: { count: 1, lastRequestId: 'req_edge_a', startedAt: E0, confirmedAt: E0 }
+    })
+    assert(
+      edgeStore.isWorkerTurnRunning(edgeStore.getTask(e1.taskId)) === true,
+      '17.10a no lastTurn yet → turn is running'
+    )
+    edgeStore.transitionTask(e1.taskId, 'working', {
+      actor: 'system',
+      reason: 'worker turn ended',
+      lastTurn: { at: E0, stopReason: 'end_turn' }
+    })
+    assert(
+      edgeStore.isWorkerTurnRunning(edgeStore.getTask(e1.taskId)) === false,
+      '17.10a lastTurn.at === turnStart must count as ended (locks the `<` comparison)'
+    )
+    assert(
+      edgeStore.toView(edgeStore.getTask(e1.taskId)).queueText === '已派发，等待 Worker 执行',
+      `17.10a equal-boundary should show waiting text, got ${edgeStore.toView(edgeStore.getTask(e1.taskId)).queueText}`
+    )
+
+    const e2 = edgeStore.createTask({ goal: '17.10b lastTurn.at === turnStart - 1' })
+    edgeStore.transitionTask(e2.taskId, 'working', {
+      waitingOn: 'worker',
+      executorSessionId: 'sess-edge-b',
+      attempt: { count: 1, lastRequestId: 'req_edge_b', startedAt: E0, confirmedAt: E0 + 10 }
+    })
+    edgeStore.transitionTask(e2.taskId, 'working', {
+      actor: 'system',
+      reason: 'stale lastTurn one ms earlier',
+      lastTurn: { at: E0 + 9, stopReason: 'end_turn' }
+    })
+    assert(
+      edgeStore.isWorkerTurnRunning(edgeStore.getTask(e2.taskId)) === true,
+      '17.10b lastTurn.at === turnStart - 1 must still count as running (confirmedAt 为本轮起点)'
+    )
+  }
+
+  // 17.11 场景 B（恢复路径）：已结束一轮 → 会话断开写成 blocked(environment) →
+  //       prompt-start 先 restore（blocked→open→working）再 confirm → 必须显示「执行中」
+  {
+    const bDir = join(workDir, 'queue-text-scenario-b')
+    const bStore = new TaskStore(bDir)
+    const bOutbox = new AssistantOutbox(bDir, () => 10_000)
+    const bTask = bStore.createTask({ goal: '17.11 B 场景：恢复后的新一轮在跑' })
+    const B0 = 3_000
+    bStore.transitionTask(bTask.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: 'sess-b-1711',
+      attempt: { count: 1, lastRequestId: 'req_b1711', startedAt: B0, confirmedAt: B0 }
+    })
+    bStore.transitionTask(bTask.taskId, 'working', {
+      actor: 'system',
+      reason: 'worker turn ended',
+      lastTurn: { at: B0 + 100, stopReason: 'end_turn' }
+    })
+    assert(
+      bStore.toView(bStore.getTask(bTask.taskId)).queueText === '已派发，等待 Worker 执行',
+      '17.11 turn ended → waiting text before the block'
+    )
+    // 会话断开 → 系统自动环境阻塞（与 handleWorkerSessionRemoved 同形）
+    bStore.transitionTask(bTask.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'environment',
+      blockedReason: 'Worker 会话（sess-b-1711）已关闭或断开',
+      failure: { code: 'session_removed', message: 'worker session closed', at: B0 + 200 }
+    })
+    const bOutcome = restoreSystemBlockedTaskOnTurnStart('sess-b-1711', bTask.taskId, {
+      store: bStore,
+      outbox: bOutbox,
+      pump: () => {}
+    })
+    assert(
+      bOutcome && bOutcome.restored === true && bOutcome.taskId === bTask.taskId,
+      `17.11 system blocked task must be auto-unblocked on turn start, got ${JSON.stringify(bOutcome)}`
+    )
+    // prompt-start 里的真实顺序：restore 之后再 confirmDispatchTurnStart
+    const bConfirmed = bStore.confirmDispatchTurnStart('sess-b-1711', B0 + 300)
+    const bAfter = bStore.getTask(bTask.taskId)
+    assert(
+      bConfirmed === 1 && bAfter.attempt.confirmedAt === B0 + 300,
+      `17.11 stale confirmedAt must be rewritten to the new turn start, got confirmed=${bConfirmed} confirmedAt=${bAfter.attempt.confirmedAt}`
+    )
+    assert(
+      bStore.isWorkerTurnRunning(bAfter) === true,
+      '17.11 the resumed turn must count as running after restore+confirm'
+    )
+    assert(
+      bStore.toView(bAfter).queueText === '已派发，Worker 执行中',
+      `17.11 restored task with a running turn must not say waiting, got ${bStore.toView(bAfter).queueText}`
+    )
+    // 这一轮真正结束后恢复「等待 Worker 执行」
+    bStore.transitionTask(bTask.taskId, 'working', {
+      actor: 'system',
+      reason: 'worker turn ended',
+      lastTurn: { at: B0 + 400, stopReason: 'end_turn' }
+    })
+    assert(
+      bStore.toView(bStore.getTask(bTask.taskId)).queueText === '已派发，等待 Worker 执行',
+      '17.11 resumed turn ends → waiting text restored'
+    )
+  }
+
+  // 17.12 场景 C（审批路径）：blocked(approval) 期间本轮结束（prompt-end）→ 落 lastTurn →
+  //       permission-resolved 恢复 working 后不得长期显示「Worker 执行中」
+  {
+    const cStore = new TaskStore(join(workDir, 'queue-text-scenario-c'))
+    const cTask = cStore.createTask({ goal: '17.12 C 场景：审批期间本轮已结束' })
+    const C0 = 5_000
+    cStore.transitionTask(cTask.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: 'sess-c-1712',
+      attempt: { count: 1, lastRequestId: 'req_c1712', startedAt: C0, confirmedAt: C0 }
+    })
+    cStore.transitionTask(cTask.taskId, 'blocked', {
+      actor: 'system',
+      waitingOn: 'approval',
+      blockedReason: '请求权限：执行命令',
+      attention: {
+        kind: 'approval',
+        question: '请求权限：执行命令',
+        askedAt: C0 + 50,
+        askedBy: 'worker',
+        ref: 'per_1712'
+      }
+    })
+    // 审批期间 prompt-end 到达：状态机没有 blocked 自环，只落 lastTurn（不改状态）
+    const cRecorded = cStore.recordBlockedTurnEnd(
+      cTask.taskId,
+      { at: C0 + 100, stopReason: 'end_turn' },
+      C0 + 100
+    )
+    const cBlocked = cStore.getTask(cTask.taskId)
+    assert(
+      cRecorded === true && cBlocked.status === 'blocked' && cBlocked.lastTurn?.at === C0 + 100,
+      `17.12 blocked task must record the ended turn without changing status, got recorded=${cRecorded} status=${cBlocked.status} lastTurn=${JSON.stringify(cBlocked.lastTurn)}`
+    )
+    // permission-resolved → open → working（coordinator 现有两步流转）
+    cStore.transitionTask(cTask.taskId, 'open', {
+      actor: 'system',
+      reason: '权限请求 per_1712 已处理'
+    })
+    cStore.transitionTask(cTask.taskId, 'working', {
+      actor: 'system',
+      waitingOn: 'worker',
+      reason: '恢复执行'
+    })
+    const cAfter = cStore.getTask(cTask.taskId)
+    assert(
+      cStore.isWorkerTurnRunning(cAfter) === false,
+      '17.12 a turn that already ended during the approval block must not read as running'
+    )
+    assert(
+      cStore.toView(cAfter).queueText === '已派发，等待 Worker 执行',
+      `17.12 approval-resumed task with no running turn must not claim 执行中, got ${cStore.toView(cAfter).queueText}`
+    )
+    // 只对 blocked 生效：working 状态下不得被这条旁路写 lastTurn
+    assert(
+      cStore.recordBlockedTurnEnd(cTask.taskId, { at: C0 + 200, stopReason: 'end_turn' }) === false &&
+        cStore.getTask(cTask.taskId).lastTurn?.at === C0 + 100,
+      '17.12 recordBlockedTurnEnd must only apply to blocked tasks'
+    )
+    // 静态守卫：coordinator 的 prompt-end 分支确实为 blocked(approval) 落 lastTurn
+    const coordSrcForC = readFileSync(join(root, 'src/main/assistant/taskCoordinator.ts'), 'utf8')
+    const promptEndStart = coordSrcForC.indexOf("if (event.type === 'prompt-end')")
+    const promptEndBlock = coordSrcForC.slice(promptEndStart, coordSrcForC.indexOf("if (event.type === 'session-removed')"))
+    assert(
+      promptEndStart > 0 &&
+        promptEndBlock.includes("t.waitingOn === 'approval'") &&
+        promptEndBlock.includes('recordBlockedTurnEnd('),
+      '17.12 prompt-end branch must record the turn end for blocked(approval) tasks via recordBlockedTurnEnd'
+    )
+  }
+
+  // 17.13 confirmDispatchTurnStart 只在「本轮起点缺失 / 陈旧」时重写（不重复计 revision）
+  {
+    const kStore = new TaskStore(join(workDir, 'queue-text-confirm'))
+    const kTask = kStore.createTask({ goal: '17.13 confirmedAt 重写语义' })
+    const K0 = 9_000
+    kStore.transitionTask(kTask.taskId, 'working', {
+      actor: 'assistant',
+      waitingOn: 'worker',
+      executorSessionId: 'sess-k-1713',
+      attempt: { count: 1, lastRequestId: 'req_k1713', startedAt: K0, confirmedAt: K0 }
+    })
+    const kFresh = kStore.getTask(kTask.taskId)
+    assert(
+      kStore.confirmDispatchTurnStart('sess-k-1713', K0 + 50) === 0 &&
+        kStore.getTask(kTask.taskId).attempt.confirmedAt === K0 &&
+        kStore.getTask(kTask.taskId).revision === kFresh.revision,
+      '17.13 a fresh confirmedAt must not be rewritten (no-op + no revision bump)'
+    )
+    kStore.transitionTask(kTask.taskId, 'working', {
+      actor: 'system',
+      reason: 'worker turn ended',
+      lastTurn: { at: K0 + 100, stopReason: 'end_turn' }
+    })
+    assert(
+      kStore.confirmDispatchTurnStart('sess-k-1713', K0 + 200) === 1,
+      '17.13 stale confirmedAt (<= lastTurn.at) must be rewritten on the next prompt-start'
+    )
+    const kAfter = kStore.getTask(kTask.taskId)
+    assert(
+      kAfter.attempt.confirmedAt === K0 + 200 && kStore.isWorkerTurnRunning(kAfter) === true,
+      `17.13 rewritten confirmedAt must restore the running state, got confirmedAt=${kAfter.attempt.confirmedAt}`
     )
   }
 
