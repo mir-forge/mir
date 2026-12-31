@@ -193,7 +193,7 @@
             </div>
             <div class="pm-card-actions">
               <button
-                v-if="canOpenPluginPanel(p.manifest)"
+                v-if="canOpenPluginPanel(p.manifest, p.enabled)"
                 class="pm-btn pm-btn-sm"
                 :disabled="!p.enabled"
                 :title="p.enabled ? t('plugins.entry.open') : t('plugins.entry.enableFirst')"
@@ -1387,16 +1387,16 @@ function isPluginEnabled(pluginId: string): boolean {
 /**
  * 该插件是否有可打开的面板（决定「打开」按钮**显不显示**，不决定灰不灰）。
  *
- * 插件被禁用时渲染层视图已注销，光看注册表会漏判（冷启动即禁用 = 从未注册），
- * 所以还看清单声明：`panel` 声明 / 有渲染入口 `main` 都算「可能有面板」
- * （真点不开时 openPluginEntry 会给 openFailed 提示，不会变成死按钮）。
+ * - **已启用**：只看注册表 / 历史。有渲染入口但从不注册全局视图的插件（mir-pet /
+ *   com.mir.agent-manager）如果靠 `manifest.main` 兑底，会得到一个点了必弹 openFailed 的死按钮。
+ * - **已禁用**（视图已注销）：才用清单声明兑底（`panel` / `main` / `settings`），
+ *   目的是让按钮「置灰显示」而不是消失；禁用态点不动，不会成为死按钮。
  */
-function canOpenPluginPanel(manifest: PluginManifest): boolean {
+function canOpenPluginPanel(manifest: PluginManifest, enabled: boolean): boolean {
   const pluginId = manifest.id
-  if (getGlobalViewsByOwner(pluginId).length > 0) return true
-  if (hasGlobalViewOwnerHistory(pluginId)) return true
-  if (manifest.panel != null) return true
-  return Boolean(manifest.main)
+  if (getGlobalViewsByOwner(pluginId).length > 0 || hasGlobalViewOwnerHistory(pluginId)) return true
+  if (enabled) return false
+  return manifest.panel != null || Boolean(manifest.main) || manifest.settings != null
 }
 
 /** 解析插件的设置入口方案（能不能真的跳过去）；当前无法分派时返回 null。 */
@@ -1510,8 +1510,9 @@ function openPluginEntry(p: PluginEntry): void {
 
 /** 市场卡片：「打开」按钮的显示条件（已安装 manifest 存在时用清单判，否则退回注册表）。 */
 function marketEntryCanOpenPanel(entry: PluginMarketEntry): boolean {
+  const enabled = isPluginEnabled(entry.id)
   const manifest = installedEntryById(entry.id)?.manifest
-  if (manifest) return canOpenPluginPanel(manifest)
+  if (manifest) return canOpenPluginPanel(manifest, enabled)
   return getGlobalViewsByOwner(entry.id).length > 0 || hasGlobalViewOwnerHistory(entry.id)
 }
 

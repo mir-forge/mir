@@ -56,6 +56,23 @@ function pick(obj, path) {
   return path.split('.').reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj)
 }
 
+/** 取出某个 `function <name>(...) { ... }` 的函数体（花括号配对），找不到返回空串。 */
+function fnBody(src, name) {
+  const idx = src.indexOf(`function ${name}(`)
+  if (idx === -1) return ''
+  const start = src.indexOf('{', idx)
+  if (start === -1) return ''
+  let depth = 0
+  for (let i = start; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') {
+      depth--
+      if (depth === 0) return src.slice(start, i + 1)
+    }
+  }
+  return ''
+}
+
 function main() {
   // ---------- 1. normalizePluginManifestMeta ----------
   const mod = bundleTs(PLUGINS_TS, join(work, 'plugins.cjs'))
@@ -252,11 +269,37 @@ function main() {
     mainUsesProtocolGuard: (src) =>
       /resolvePluginProtocolPath\(getPluginsDir\(\), pluginId, url\.pathname\)/.test(src) &&
       !/decodeURIComponent\(url\.pathname\)/.test(src),
-    settingsVisibilityUsesManifest: (src) =>
-      /function hasPluginSettingsEntry\(manifest: PluginManifest\)/.test(src) &&
-      /v-if="hasPluginSettingsEntry\(p\.manifest\)"/.test(src),
-    openVisibilityUsesManifest: (src) =>
-      /function canOpenPluginPanel\(manifest: PluginManifest\)/.test(src) && /Boolean\(manifest\.main\)/.test(src)
+    // 锚点收紧到函数体内：pluginSettingsPlan 里也有 `const decl = manifest.settings`，全文匹配会被误满足
+    settingsVisibilityUsesManifest: (src) => {
+      const body = fnBody(src, 'hasPluginSettingsEntry')
+      return (
+        /function hasPluginSettingsEntry\(manifest: PluginManifest\)/.test(src) &&
+        /const decl = manifest\.settings/.test(body) &&
+        /if \(entry === 'url'\)/.test(body) &&
+        /if \(entry === 'command'\)/.test(body) &&
+        /return true/.test(body) &&
+        /v-if="hasPluginSettingsEntry\(p\.manifest\)"/.test(src)
+      )
+    },
+    // 启用态只看注册表/历史；禁用态才用清单声明兜底（避免「点了必失败」的死按钮）
+    openVisibilityRules: (src) => {
+      const body = fnBody(src, 'canOpenPluginPanel')
+      return (
+        /function canOpenPluginPanel\(manifest: PluginManifest, enabled: boolean\)/.test(src) &&
+        /getGlobalViewsByOwner\(pluginId\)\.length > 0 \|\| hasGlobalViewOwnerHistory\(pluginId\)/.test(body) &&
+        /if \(enabled\) return false/.test(body) &&
+        /manifest\.panel != null \|\| Boolean\(manifest\.main\) \|\| manifest\.settings != null/.test(body) &&
+        /v-if="canOpenPluginPanel\(p\.manifest, p\.enabled\)"/.test(src)
+      )
+    },
+    // 启用态不含 manifest.main 兜底（mir-pet / com.mir.agent-manager 不该出现死按钮）
+    enabledStateHasNoManifestFallback: (src) => {
+      const body = fnBody(src, 'canOpenPluginPanel')
+      const gateAt = body.indexOf('if (enabled) return false')
+      if (gateAt === -1) return false
+      const beforeGate = body.slice(0, gateAt)
+      return !/manifest\.main|manifest\.panel|manifest\.settings/.test(beforeGate)
+    }
   }
 
   check(
@@ -272,7 +315,7 @@ function main() {
   )
   check(
     '3d 已安装卡片有「打开 / 设置 / 主页」按钮（按可用性 v-if，不显示死按钮）',
-    /v-if="canOpenPluginPanel\(p\.manifest\)"/.test(vueSrc) &&
+    /v-if="canOpenPluginPanel\(p\.manifest, p\.enabled\)"/.test(vueSrc) &&
       /v-if="hasPluginSettingsEntry\(p\.manifest\)"/.test(vueSrc) &&
       /v-if="pluginHomepageUrl\(p\.manifest\)"/.test(vueSrc) &&
       /@click="openPluginEntry\(p\)"/.test(vueSrc) &&
@@ -284,14 +327,22 @@ function main() {
     vueSrc.includes(':disabled="!p.enabled"') && vueSrc.includes("t('plugins.entry.enableFirst')")
   )
   check(
-    '3f D2「打开」判据含清单声明（panel / main），冷启动即禁用也能置灰显示',
-    anchors.openVisibilityUsesManifest(vueSrc) &&
-      /if \(manifest\.panel != null\) return true/.test(vueSrc) &&
-      /hasGlobalViewOwnerHistory\(pluginId\)/.test(vueSrc)
+    '3f D2「打开」判据：启用态只看注册表/历史，禁用态才用清单声明兜底（panel/main/settings）',
+    anchors.openVisibilityRules(vueSrc)
   )
   check(
-    '3g D2「设置」判据含清单声明（settings 存在即显示，含 entry=view），禁用时置灰',
-    anchors.settingsVisibilityUsesManifest(vueSrc) && /const decl = manifest\.settings/.test(vueSrc)
+    '3f2 启用态判据不含清单兜底（有渲染入口但无全局视图的插件不出现死按钮）',
+    anchors.enabledStateHasNoManifestFallback(vueSrc)
+  )
+  check(
+    '3f3 市场卡片「打开」判据同样传 enabled（与已安装卡片同一套规则）',
+    /function marketEntryCanOpenPanel\(entry: PluginMarketEntry\): boolean/.test(vueSrc) &&
+      /const enabled = isPluginEnabled\(entry\.id\)/.test(vueSrc) &&
+      /if \(manifest\) return canOpenPluginPanel\(manifest, enabled\)/.test(vueSrc)
+  )
+  check(
+    '3g D2「设置」判据含清单声明（settings 存在即显示，含 entry=view），锚点限定在 hasPluginSettingsEntry 函数体内',
+    anchors.settingsVisibilityUsesManifest(vueSrc)
   )
   check(
     '3h 设置入口：onSettings 回调优先，其次 settings.entry 分派（view/command/url）',
@@ -480,10 +531,44 @@ function main() {
     check('4f-0 变异 6 生效（去掉 viewId === pluginId 兼容）', mutReg !== registriesSrc)
     check('4f 变异后 3n 断言变红（证明 3n 断言有效）', anchors.legacyOwnerCompat(mutReg) === false)
 
-    // 4g 把 D2 判据改回只看注册表：3f 断言函数必须变红
-    const mutVis = vueSrc.replace('return Boolean(manifest.main)', 'return false')
-    check('4g-0 变异 7 生效（去掉 manifest.main 判据）', mutVis !== vueSrc)
-    check('4g 变异后 3f 断言变红（证明 3f 断言有效）', anchors.openVisibilityUsesManifest(mutVis) === false)
+    // 4g 去掉禁用态的清单兜底：3f 断言函数必须变红
+    const mutVis = vueSrc.replace(
+      'return manifest.panel != null || Boolean(manifest.main) || manifest.settings != null',
+      'return false'
+    )
+    check('4g-0 变异 7 生效（去掉禁用态清单兜底）', mutVis !== vueSrc)
+    check('4g 变异后 3f 断言变红（证明 3f 断言有效）', anchors.openVisibilityRules(mutVis) === false)
+
+    // 4i 去掉 enabled 门闸（把清单兜底又搬回启用态）：3f2 断言必须变红
+    const mutGate = vueSrc.replace('  if (enabled) return false\n', '')
+    check('4i-0 变异 9 生效（去掉 if (enabled) return false 门闸）', mutGate !== vueSrc)
+    check(
+      '4i 变异后 3f2 断言变红（证明「启用态不含清单兜底」断言有效）',
+      anchors.enabledStateHasNoManifestFallback(mutGate) === false
+    )
+
+    // 4j 删掉 hasPluginSettingsEntry 的声明分支（改回只看 pluginSettingsPlan）：3g 断言必须变红
+    const mutSettings = vueSrc.replace(
+      /function hasPluginSettingsEntry\(manifest: PluginManifest\): boolean \{[\s\S]*?\n\}/,
+      'function hasPluginSettingsEntry(manifest: PluginManifest): boolean {\n  return Boolean(pluginSettingsPlan(manifest))\n}'
+    )
+    check('4j-0 变异 10 生效（删掉 hasPluginSettingsEntry 的声明分支）', mutSettings !== vueSrc)
+    check(
+      '4j 变异后 3g 断言变红（证明 3g 锚点已收紧到函数体内，不再被 pluginSettingsPlan 误满足）',
+      anchors.settingsVisibilityUsesManifest(mutSettings) === false
+    )
+    check(
+      '4j2 对照：pluginSettingsPlan 里的同名行仍在（说明 3g 变红确实来自函数体内分支被删）',
+      /const decl = manifest\.settings/.test(mutSettings)
+    )
+
+    // 4k 市场卡片不再传 enabled：3f3 断言必须变红
+    const mutMarket = vueSrc.replace('if (manifest) return canOpenPluginPanel(manifest, enabled)', 'if (manifest) return canOpenPluginPanel(manifest, true)')
+    check('4k-0 变异 11 生效（市场卡片不再传 enabled）', mutMarket !== vueSrc)
+    check(
+      '4k 变异后 3f3 断言变红（证明市场卡片判据断言有效）',
+      /if \(manifest\) return canOpenPluginPanel\(manifest, enabled\)/.test(mutMarket) === false
+    )
 
     // 4h 把主进程改回内联 decodeURIComponent：3t 断言函数必须变红
     const mutMain = mainPluginsSrc.replace(
