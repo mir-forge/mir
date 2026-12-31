@@ -14,10 +14,14 @@
  *   D. **z-index**：`.shell-backdrop.is-workspace` 的 z-index 必须高于 CenterPane 内出现过的
  *      最大 z-index（活动层 3 / .splitter 10）—— P1 回归：写成 1 会被对话区/浏览器层完全盖住；
  *   E. SettingsOverlay.vue 透传 mode；SettingsShell.vue 有 mode prop / is-workspace 分支 /
- *      workspace 下 nav 宽 208px / 目录栏有返回按钮；两个 locale 都有 settingsV2.nav.back；
+ *      workspace 下 nav 宽 208px；两个 locale 都有 settingsV2.nav.memory（memory-library 门禁依赖）；
  *   G. 门禁盲区：`.center-pane` 模板上真的绑了 is-settings-open（值来自 settingsReplacesCenter）、
  *      `<CenterPane>` 上没有裸 inert（静态 inert 恒生效会让主界面永远不可交互）、
  *      CenterPane 的 webviewVisibilityEpoch 把「宿主被设置覆盖」信号（hostHidden）纳入派生；
+ *   H. **设置 = 独立激活态（伪项目）**（v0.3.178 之后）：activateView 是进入 / 退出设置的唯一入口、
+ *      App.vue 的 SettingsOverlay 条件由设置激活态派生、不再有「← 返回」按钮、
+ *      isItemActive 在设置态下早退、左栏设置按钮带 active、parse/write lastActiveView 永不碰 settings、
+ *      openPluginPanel 路径会退出设置态（含 H1 / H5 / H7 的变异自证）；
  *   F. **变异自证**（全部只在内存里替换源码字符串，不写盘）：
  *        visibility → display、backdrop z-index → 0、去掉 :inert、给 CenterPane 加 v-show、
  *        删掉 is-settings-open class 绑定、注入裸 inert、摘掉 epoch 里的 hostHidden
@@ -49,6 +53,10 @@ const appSrc = read('src/renderer/src/App.vue')
 const centerSrc = read('src/renderer/src/components/center/CenterPane.vue')
 const overlaySrc = read('src/renderer/src/components/SettingsOverlay.vue')
 const shellSrc = read('src/renderer/src/components/settings/SettingsShell.vue')
+const leftSrc = read('src/renderer/src/components/left/LeftPane.vue')
+const uiStoreSrc = read('src/renderer/src/stores/ui.ts')
+const viewNavSrc = read('src/renderer/src/utils/viewNavigation.ts')
+const registriesSrc = read('src/renderer/src/plugins/registries.ts')
 const zh = JSON.parse(read('src/renderer/src/i18n/locales/zh-CN.json'))
 const en = JSON.parse(read('src/renderer/src/i18n/locales/en.json'))
 
@@ -182,6 +190,84 @@ function epochHasHostHiddenOk(centerSource) {
   return /props\.hostHidden/.test(epochBodyOf(centerSource))
 }
 
+/* ── H 组的源码切片工具（设置 = 独立激活态） ──────────────────────────── */
+
+/** `activateView()` 整个函数体（到下一个顶格 `}` 为止）。 */
+function activateViewBodyOf(src) {
+  return /export function activateView\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? ''
+}
+
+/** `activateView()` 里 `ref.kind === 'settings'` 那个分支的函数体。 */
+function settingsBranchBodyOf(src) {
+  const body = activateViewBodyOf(src)
+  return /if\s*\(\s*ref\.kind\s*===\s*'settings'\s*\)\s*\{([\s\S]*?)\n  \}/.exec(body)?.[1] ?? ''
+}
+
+/** activateView 里「目标是 settings ⇒ 进入设置激活态」。 */
+function activateViewEntersSettingsOk(src) {
+  return /settingsViewState\.enter\(\)/.test(settingsBranchBodyOf(src))
+}
+
+/** activateView 里「非 settings 目标 ⇒ 退出设置激活态」。 */
+function activateViewExitsSettingsOk(src) {
+  const body = activateViewBodyOf(src)
+  return /^\s*exitSettingsView\(\)\s*$/m.test(body)
+}
+
+/** 进入设置态不得清掉底层 activeProjectId / activeBrowser / selectedWebPage。 */
+function settingsBranchKeepsUnderlyingOk(src) {
+  const branch = settingsBranchBodyOf(src)
+  return (
+    branch.length > 0 &&
+    !/setActiveProject\(|deactivate\(|selectWebPage\(|setActiveGlobalViewId\(|activateProject\(/.test(branch)
+  )
+}
+
+/** `parseActiveViewRef` 函数体。 */
+function parseActiveViewRefBodyOf(src) {
+  return /function\s+parseActiveViewRef\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? ''
+}
+
+/** `writeLastActiveView` 函数体。 */
+function writeLastActiveViewBodyOf(src) {
+  return /function\s+writeLastActiveView\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? ''
+}
+
+/** parseActiveViewRef 永不恢复 `kind: 'settings'`。 */
+function parseNeverRestoresSettingsOk(src) {
+  const body = parseActiveViewRefBodyOf(src)
+  return body.length > 0 && !/case\s+'settings'/.test(body) && !/kind:\s*'settings'/.test(body)
+}
+
+/** writeLastActiveView 永不持久化 `kind: 'settings'`（守卫在 storeSet 之前）。 */
+function writeNeverPersistsSettingsOk(src) {
+  const body = writeLastActiveViewBodyOf(src)
+  const guard = body.search(/if\s*\(\s*ref\.kind\s*===\s*'settings'\s*\)\s*return/)
+  const write = body.indexOf('storeSet(')
+  return guard !== -1 && write !== -1 && guard < write
+}
+
+/** `isItemActive()` 函数体。 */
+function isItemActiveBodyOf(src) {
+  return /function\s+isItemActive\(item: OrderedItem\): boolean\s*\{([\s\S]*?)\n\}/.exec(src)?.[1] ?? ''
+}
+
+/** isItemActive 在设置激活态下早退返回 false。 */
+function isItemActiveGuardsSettingsOk(src) {
+  const body = isItemActiveBodyOf(src)
+  return /if\s*\(\s*uiStore\.settingsActive\s*\)\s*return\s+false/.test(body)
+}
+
+/** 左栏底部「设置」按钮的整个开始标签。 */
+function leftSettingsButtonTagOf(src) {
+  return /<button\b[^>]*class="left-settings-btn"[^>]*>/.exec(src)?.[0] ?? ''
+}
+
+/** `openPluginPanel` 函数体。 */
+function openPluginPanelBodyOf(src) {
+  return /export function openPluginPanel\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? ''
+}
+
 /* ── A. App.vue：SettingsOverlay 挂载点 ───────────────────────────────── */
 
 const centerRegion = centerPaneRegion(appSrc)
@@ -260,7 +346,7 @@ check(
 check(
   'B6 inert 绑定用 `? \'\' : undefined`（Vue 不把 inert 当特殊布尔属性，传 false 会渲染成 inert="false" 恒生效）',
   /:inert="settingsReplacesCenter\s*\?\s*''\s*:\s*undefined"/.test(centerPaneAttrs) &&
-    /const\s+settingsReplacesCenter\s*=\s*computed\(\s*\(\)\s*=>\s*uiStore\.overlayMode\s*===\s*'settings'\s*&&\s*!uiStore\.settingsLivePreview\s*\)/.test(
+    /const\s+settingsReplacesCenter\s*=\s*computed\(\s*\(\)\s*=>\s*uiStore\.settingsActive\s*&&\s*!uiStore\.settingsLivePreview\s*\)/.test(
       appSrc
     ),
   'inert 表达式或 settingsReplacesCenter 定义（含 !settingsLivePreview）不符'
@@ -381,10 +467,8 @@ check(
 )
 
 check(
-  'E6 workspace 模式下隐藏 topbar，目录栏顶部有「返回」按钮调用 close()',
-  /<header\s+v-if="!workspaceSurface"\s+class="shell-topbar"/.test(shellSrc) &&
-    /class="shell-back-btn"[\s\S]{0,200}@click="close"/.test(shellSrc) &&
-    /t\('settingsV2\.nav\.back'\)/.test(shellSrc)
+  'E6 workspace 模式下隐藏 topbar（「← 返回」按钮已删除，见 H4）',
+  /<header\s+v-if="!workspaceSurface"\s+class="shell-topbar"/.test(shellSrc)
 )
 
 check(
@@ -406,8 +490,8 @@ check(
 )
 
 check(
-  'E10 两个 locale 都有 settingsV2.nav.back（zh=返回 / en=Back）',
-  zh?.settingsV2?.nav?.back === '返回' && en?.settingsV2?.nav?.back === 'Back',
+  'E10 两个 locale 的 settingsV2.nav.back 已删除（返回按钮不再存在，见 H4）',
+  zh?.settingsV2?.nav?.back === undefined && en?.settingsV2?.nav?.back === undefined,
   `zh=${JSON.stringify(zh?.settingsV2?.nav?.back)} en=${JSON.stringify(en?.settingsV2?.nav?.back)}`
 )
 
@@ -459,6 +543,147 @@ check(
     !/'is-workspace':\s*workspaceSurface[^}]*\}\"/.test(
       /<main\s+class="shell-content"[^>]*>/.exec(shellSrc)?.[0] ?? ''
     )
+)
+
+/* ── H. 设置 = 独立激活态（伪项目） ───────────────────────────────────── */
+
+check(
+  'H1 activateView 函数体：ref.kind === settings 时进入设置态，非 settings 目标时调用 exitSettingsView() 退出设置态',
+  activateViewEntersSettingsOk(viewNavSrc) && activateViewExitsSettingsOk(viewNavSrc),
+  `enter=${activateViewEntersSettingsOk(viewNavSrc)} exit=${activateViewExitsSettingsOk(viewNavSrc)}`
+)
+
+check(
+  'H1b 进入设置态的分支不碰底层 activeProjectId / activeBrowser / selectedWebPage / activeGlobalViewId',
+  settingsBranchKeepsUnderlyingOk(viewNavSrc),
+  `settings 分支：${settingsBranchBodyOf(viewNavSrc).trim() || '(未找到)'}`
+)
+
+/* H2：变异自证 —— 删掉 exitSettingsView() 这一行（以及整个 settings 进入分支）后 H1 必须变红 */
+const mutatedNoExit = viewNavSrc.replace(/^\s*exitSettingsView\(\)\s*$\n/m, '')
+check('H2 变异自证前提：activateView 里的 exitSettingsView() 行可被删除', mutatedNoExit !== viewNavSrc)
+const mutatedNoEnter = viewNavSrc.replace(
+  /if\s*\(\s*ref\.kind\s*===\s*'settings'\s*\)\s*\{[\s\S]*?\n  \}\n/,
+  ''
+)
+check(
+  'H2 变异自证前提：activateView 的 settings 进入分支可被删除',
+  mutatedNoEnter !== viewNavSrc && !activateViewEntersSettingsOk(mutatedNoEnter)
+)
+check(
+  'H2 变异自证：删掉 exitSettingsView() / settings 进入分支后 H1 断言必须失败（不是恒真）',
+  !activateViewExitsSettingsOk(mutatedNoExit) &&
+    !activateViewEntersSettingsOk(mutatedNoEnter) &&
+    (activateViewEntersSettingsOk(viewNavSrc) && activateViewExitsSettingsOk(viewNavSrc))
+)
+
+const settingsOverlayTag = /<SettingsOverlay\b[^>]*>/.exec(centerRegion)?.[0] ?? ''
+
+check(
+  'H3 App.vue 的 <SettingsOverlay v-if> 由设置激活态（uiStore.settingsActive）派生，不再是裸 uiStore.overlayMode',
+  /v-if="uiStore\.settingsActive"/.test(settingsOverlayTag) &&
+    !/v-if="uiStore\.overlayMode"/.test(settingsOverlayTag),
+  `实际标签：${settingsOverlayTag || '(未找到)'}`
+)
+
+check(
+  'H3b ui store 里 overlayMode 已降级为派生 computed（不再可写），settingsActive 是唯一真相',
+  /const\s+settingsActive\s*=\s*ref\(false\)/.test(uiStoreSrc) &&
+    /const\s+overlayMode\s*=\s*computed<OverlayMode\s*\|\s*null>\(\s*\(\)\s*=>\s*\(settingsActive\.value\s*\?\s*'settings'\s*:\s*null\)\s*\)/.test(
+      uiStoreSrc
+    ) &&
+    !/overlayMode\.value\s*=/.test(uiStoreSrc),
+  'overlayMode 不是派生 computed，或仍存在 overlayMode.value = 的写入'
+)
+
+check(
+  'H3c openSettings / requestSettingsSection 统一走 activateView({ kind: \'settings\' })，不各自写状态',
+  (uiStoreSrc.match(/activateView\(\{\s*kind:\s*'settings'\s*\}\)/g) ?? []).length >= 2 &&
+    !/overlayMode\.value\s*=/.test(uiStoreSrc),
+  `activateView({kind:'settings'}) 出现 ${(uiStoreSrc.match(/activateView\(\{\s*kind:\s*'settings'\s*\}\)/g) ?? []).length} 次`
+)
+
+check(
+  'H4 SettingsShell.vue 不再渲染 shell-back-btn / settingsV2.nav.back（「← 返回」按钮已删除）',
+  !/shell-back-btn/.test(shellSrc) && !/settingsV2\.nav\.back/.test(shellSrc),
+  '仍能找到 shell-back-btn 或 settingsV2.nav.back'
+)
+
+check(
+  'H5 isItemActive() 在设置激活态下早退返回 false（左栏不再高亮上一个项目）',
+  isItemActiveGuardsSettingsOk(leftSrc),
+  `isItemActive body：${isItemActiveBodyOf(leftSrc).trim().slice(0, 200) || '(未找到)'}`
+)
+
+const mutatedItemActive = leftSrc.replace(/^\s*if\s*\(\s*uiStore\.settingsActive\s*\)\s*return\s+false\s*$\n/m, '')
+check(
+  'H5 变异自证前提：isItemActive 的 settingsActive 早退行可被删除',
+  mutatedItemActive !== leftSrc
+)
+check(
+  'H5 变异自证：删掉早退行后 H5 断言必须失败（不是恒真）',
+  isItemActiveGuardsSettingsOk(leftSrc) && !isItemActiveGuardsSettingsOk(mutatedItemActive)
+)
+
+check(
+  'H6 左栏底部「设置」按钮绑定了 active class（uiStore.settingsActive），且样式复用选中项目的 active 风格',
+  /:class="\{\s*active:\s*uiStore\.settingsActive\s*\}"/.test(leftSettingsButtonTagOf(leftSrc)) &&
+    /\.left-settings-btn\.active\s*\{[^}]*background:\s*var\(--bg-active\)/.test(styleOf(leftSrc)),
+  `按钮标签：${leftSettingsButtonTagOf(leftSrc) || '(未找到)'}`
+)
+
+check(
+  'H7 parseActiveViewRef 不恢复 kind: settings（重启不会停在设置）',
+  parseNeverRestoresSettingsOk(viewNavSrc),
+  `parseActiveViewRef body：${parseActiveViewRefBodyOf(viewNavSrc).trim().slice(0, 300) || '(未找到)'}`
+)
+
+check(
+  'H7b writeLastActiveView 不持久化 kind: settings（守卫在 storeSet 之前）',
+  writeNeverPersistsSettingsOk(viewNavSrc),
+  `writeLastActiveView body：${writeLastActiveViewBodyOf(viewNavSrc).trim() || '(未找到)'}`
+)
+
+const mutatedParse = viewNavSrc.replace(
+  /(case\s+'welcome':\s*\n\s*return\s*\{\s*kind:\s*'welcome'\s*\})/,
+  "$1\n    case 'settings':\n      return { kind: 'settings' }"
+)
+check('H7 变异自证前提：可向 parseActiveViewRef 注入 settings 分支', mutatedParse !== viewNavSrc)
+check(
+  'H7 变异自证：注入 settings 分支后 H7 断言必须失败',
+  parseNeverRestoresSettingsOk(viewNavSrc) && !parseNeverRestoresSettingsOk(mutatedParse)
+)
+
+const mutatedWrite = viewNavSrc.replace(
+  /^\s*if\s*\(\s*ref\.kind\s*===\s*'settings'\s*\)\s*return\s*$\n/m,
+  ''
+)
+check('H7 变异自证前提：writeLastActiveView 的 settings 守卫可被删除', mutatedWrite !== viewNavSrc)
+check(
+  'H7 变异自证：删掉守卫后 H7b 断言必须失败',
+  writeNeverPersistsSettingsOk(viewNavSrc) && !writeNeverPersistsSettingsOk(mutatedWrite)
+)
+
+check(
+  'H8 openPluginPanel 走注入的 activateView（而 activateView 会先退出设置态）——设置里点插件「打开」不会没反应',
+  /_globalViewActivator\(target\)/.test(openPluginPanelBodyOf(registriesSrc)) &&
+    /setGlobalViewActivator\(\(viewId\)\s*=>\s*activateView\(\{\s*kind:\s*'plugin',\s*id:\s*viewId\s*\}\)\)/.test(
+      viewNavSrc
+    ) &&
+    activateViewExitsSettingsOk(viewNavSrc),
+  'openPluginPanel 没走 activateView，或 activateView 里不再退出设置态'
+)
+
+check(
+  'H9 现有 C 组断言（只准 visibility 隐藏 / 严禁 display:none / 三个活动层 :deep 强制隐藏）仍全部通过',
+  visibilityHiddenOk(appSrc) &&
+    !/display:\s*none/.test(paneRules) &&
+    activeLayerSelectors.every((sel) => {
+      const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return new RegExp(
+        '\\.center-pane\\.is-settings-open\\s*:deep\\([^)]*' + esc + '\\)[^{]*\\{[^}]*visibility:\\s*hidden'
+      ).test(paneRules)
+    })
 )
 
 /* ── F. 变异自证：每条关键断言都必须能被「已知回归」打红 ───────────────── */

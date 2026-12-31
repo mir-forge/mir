@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { activateView, exitSettingsView, setSettingsViewState } from '../utils/viewNavigation'
 
 /** The settings workspace is the only global overlay left. */
 export type OverlayMode = 'settings'
@@ -90,7 +91,16 @@ export function resolveSettingsRoute(raw?: string | null): SettingsRoute {
 
 // Global UI state that is not tied to any single project.
 export const useUIStore = defineStore('ui', () => {
-  const overlayMode = ref<OverlayMode | null>(null)
+  /**
+   * 「设置」是一个独立激活态（等价伪项目）：进入 / 退出只由 viewNavigation.activateView()
+   * 统一驱动，这里只保存状态本身。底层 activeProjectId / activeBrowser / selectedWebPage
+   * 一律不动，退出设置（Esc / 点别的项目 / close_overlay）就原地回到原视图。
+   */
+  const settingsActive = ref(false)
+  /**
+   * 派生值（兼容旧读取方）：不再是可以独立写入的布尔真相，只反映 settingsActive。
+   */
+  const overlayMode = computed<OverlayMode | null>(() => (settingsActive.value ? 'settings' : null))
   const settingsRoute = ref<SettingsRoute>('overview')
   const settingsHighlightId = ref<string | null>(null)
   /**
@@ -140,13 +150,14 @@ export const useUIStore = defineStore('ui', () => {
   function requestSettingsSection(raw?: string | null) {
     if (typeof raw !== 'string' || !raw.trim()) return
     const route = resolveSettingsRoute(raw)
-    if (overlayMode.value === 'settings') {
+    if (settingsActive.value) {
       pendingSettingsSection.value = null
       settingsRoute.value = route
       return
     }
     pendingSettingsSection.value = { raw, route }
-    overlayMode.value = 'settings'
+    // 统一入口：进入「设置」这个伪项目
+    activateView({ kind: 'settings' })
   }
 
   function consumePendingSettingsSection() {
@@ -173,7 +184,8 @@ export const useUIStore = defineStore('ui', () => {
     if (highlightId !== undefined) {
       setSettingsHighlight(highlightId || null)
     }
-    overlayMode.value = 'settings'
+    // 统一入口：进入「设置」这个伪项目（不清底层 activeProjectId / 浏览器 / 网页）
+    activateView({ kind: 'settings' })
   }
 
   function setSettingsRoute(route: SettingsRoute | string, highlightId?: string) {
@@ -196,14 +208,30 @@ export const useUIStore = defineStore('ui', () => {
     pluginMarketCategory.value = category
   }
 
-  function closeOverlay() {
-    overlayMode.value = null
+  /** 退出设置激活态时顺带复位的一次性 UI 状态（由 viewNavigation 的退出路径调用）。 */
+  function exitSettingsState() {
+    settingsActive.value = false
     settingsLivePreview.value = false
     pendingSettingsSection.value = null
     setSettingsHighlight(null)
   }
 
+  // 把设置的读写口交给 viewNavigation：activateView() 是进入 / 退出设置的唯一入口。
+  // 用注入而不是让 viewNavigation 反向 import 本 store，避开 stores/ui ↔ viewNavigation 循环依赖。
+  setSettingsViewState({
+    isActive: () => settingsActive.value,
+    enter: () => {
+      settingsActive.value = true
+    },
+    exit: exitSettingsState
+  })
+
+  function closeOverlay() {
+    exitSettingsView()
+  }
+
   return {
+    settingsActive,
     overlayMode,
     settingsRoute,
     settingsHighlightId,

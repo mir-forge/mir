@@ -19,6 +19,7 @@ export type ActiveViewRef =
   | { kind: 'browser'; id: string }
   | { kind: 'webpage'; id: string }
   | { kind: 'welcome' }
+  | { kind: 'settings' }
 
 const LAST_ACTIVE_VIEW_KEY = 'lastActiveView'
 const PLUGIN_WAIT_TIMEOUT_MS = 1500
@@ -27,6 +28,36 @@ const PLUGIN_WAIT_TIMEOUT_MS = 1500
 // the original LeftPane UX.
 let rightCollapsedSnapshot = false
 let userInteracted = false
+
+/**
+ * 设置激活态的读写口（真实状态在 stores/ui，由 ui store 在创建时注入）。
+ *
+ * 用注入而不是直接 import useUIStore：stores/ui 要 import activateView，
+ * 直接互相 import 会形成循环依赖（与 setGlobalViewActivator 同一套做法）。
+ */
+export interface SettingsViewState {
+  isActive(): boolean
+  enter(): void
+  exit(): void
+}
+
+let settingsViewState: SettingsViewState | null = null
+
+export function setSettingsViewState(state: SettingsViewState | null): void {
+  settingsViewState = state
+}
+
+/**
+ * 退出设置激活态（Esc / close_overlay / closeOverlay 的唯一退出口）。
+ *
+ * 只关掉「设置」这个伪项目，不动底层的 activeProjectId / activeBrowser / selectedWebPage，
+ * 所以调用方会原地回到进入设置前的视图（不需要返回栈）。
+ */
+export function exitSettingsView(): boolean {
+  if (!settingsViewState?.isActive()) return false
+  settingsViewState.exit()
+  return true
+}
 
 function parseActiveViewRef(raw: unknown): ActiveViewRef | null {
   if (!raw || typeof raw !== 'object') return null
@@ -44,12 +75,17 @@ function parseActiveViewRef(raw: unknown): ActiveViewRef | null {
         return { kind: obj.kind, id: obj.id }
       }
       return null
+    // 注意：没有 'settings' 分支 —— 设置是临时伪项目，重启后绝不能停在设置。
     default:
       return null
   }
 }
 
 export function deriveCurrentActiveView(): ActiveViewRef {
+  // 设置激活态优先于一切底层视图（但底层状态仍保留，退出设置即回到它）。
+  if (settingsViewState?.isActive()) {
+    return { kind: 'settings' }
+  }
   const activeGlobalId = getActiveGlobalViewId()
   if (activeGlobalId) {
     return { kind: 'plugin', id: activeGlobalId }
@@ -74,6 +110,8 @@ export function deriveCurrentActiveView(): ActiveViewRef {
 }
 
 function writeLastActiveView(ref: ActiveViewRef): void {
+  // 设置激活态永不持久化：重启后回到上次的项目 / 启动页，不能停在设置。
+  if (ref.kind === 'settings') return
   void window.electronAPI.storeSet(LAST_ACTIVE_VIEW_KEY, ref).catch(() => {})
 }
 
@@ -90,6 +128,22 @@ export function activateView(
   const browserStore = useBrowserStore()
   const remoteStore = useRemoteStore()
   const layout = useLayoutStore()
+
+  if (opts?.userInitiated) {
+    userInteracted = true
+  }
+
+  // 「设置」是独立激活态（伪项目）：只切换当前展示面，不清底层 activeProjectId /
+  // activeBrowser / selectedWebPage —— 退出设置时原地回到原视图，不需要返回栈。
+  if (ref.kind === 'settings') {
+    if (!settingsViewState) {
+      console.warn('[viewNavigation] settings state bridge not ready')
+      return false
+    }
+    settingsViewState.enter()
+    // 设置永不持久化（见 writeLastActiveView），这里直接返回，不走下面的持久化。
+    return true
+  }
 
   // Validate target existence before mutating any state.
   if (ref.kind === 'plugin') {
@@ -114,9 +168,10 @@ export function activateView(
     }
   }
 
-  if (opts?.userInitiated) {
-    userInteracted = true
-  }
+  // 目标不是 settings ⇒ 先退出设置激活态：设置态下点左栏项目 / 浏览器 / 网页 /
+  // 插件面板 / 启动恢复都必须真的切过去，而不是被设置层盖住。
+  // 放在校验之后：目标不存在（return false）时不该把设置关掉。
+  exitSettingsView()
 
   if (ref.kind === 'project') {
     remoteStore.deactivate()

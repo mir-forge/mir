@@ -56,17 +56,10 @@
       <div class="shell-body">
         <!-- Left navigation -->
         <aside v-if="!livePreview" class="shell-nav" :class="{ 'is-workspace': workspaceSurface }">
-          <!-- workspace 模式：目录栏顶部一行「← 返回」+ 实时预览 eye（topbar 已隐藏） -->
+          <!-- workspace 模式：目录栏顶部一行只剩实时预览 eye（topbar 已隐藏）。
+               「设置」是独立激活态（伪项目）：退出设置 = 点左栏其他项目或按 Esc，
+               所以这里不再提供「← 返回」按钮。 -->
           <div v-if="workspaceSurface" class="shell-nav-top">
-            <button
-              type="button"
-              class="shell-back-btn"
-              :title="t('settingsV2.nav.back')"
-              @click="close"
-            >
-              <Icon name="chevron-left" :size="14" />
-              <span>{{ t('settingsV2.nav.back') }}</span>
-            </button>
             <button
               type="button"
               class="shell-icon-btn"
@@ -650,31 +643,15 @@ onBeforeUnmount(() => {
   width: 208px;
 }
 
-/* 目录栏顶部：← 返回 + 实时预览 eye（workspace 模式下 topbar 隐藏） */
+/* 目录栏顶部：实时预览 eye（workspace 模式下 topbar 隐藏；「← 返回」按钮已删除） */
 .shell-nav-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 6px;
   padding: 8px 10px 6px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
-}
-
-.shell-back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 6px 3px 2px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
-.shell-back-btn:not(:disabled):hover {
-  background: var(--bg-hover);
-  color: var(--text-accent);
-  border-radius: var(--radius-sm);
 }
 
 .shell-topbar {

@@ -21,7 +21,7 @@
     <!-- Top-pinned Mir assistant / remote entry -->
     <div
       class="left-remote-wrap"
-      :class="{ active: remoteStore.active }"
+      :class="{ active: !uiStore.settingsActive && remoteStore.active }"
       role="button"
       tabindex="0"
       :title="remoteTooltip"
@@ -56,7 +56,7 @@
       <span class="left-remote-actions">
         <button
           class="left-remote-action"
-          :class="{ active: projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
+          :class="{ active: !uiStore.settingsActive && projectStore.activeProjectId === MIR_WORKSPACE_PROJECT_ID }"
           type="button"
           :title="mirWorkspaceTooltip"
           :aria-label="t('leftPane.mirWorkspace')"
@@ -206,7 +206,7 @@
       <!-- 底部动作组：设置 + 插件（直达扩展管理），两者等宽共享剩余空间，
            文字溢出走 ellipsis，保证最窄 180px 时两个按钮都还在、也不挤掉版本 pill。 -->
       <div class="left-footer-actions">
-        <button class="left-settings-btn" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
+        <button class="left-settings-btn" :class="{ active: uiStore.settingsActive }" type="button" :title="$t('common.settings')" @click="openSettings()" :aria-label="$t('common.settings')">
           <span class="left-settings-icon"><Icon name="settings" :size="16" /></span>
           <span class="left-settings-label">{{ $t('common.settings') }}</span>
         </button>
@@ -408,6 +408,7 @@ import { useTabStore } from '../../stores/tabs'
 import { useAcpStore } from '../../stores/acp'
 import { useAcpUnreadStore } from '../../stores/acpUnread'
 import { useSettingsStore } from '../../stores/settings'
+import { useUIStore } from '../../stores/ui'
 import { useContextMenu, type MenuItemDef } from '../../composables/useContextMenu'
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import {
@@ -442,6 +443,7 @@ const remoteProjectStore = useRemoteProjectStore()
 const acpStore = useAcpStore()
 const acpUnreadStore = useAcpUnreadStore()
 const settingsStore = useSettingsStore()
+const uiStore = useUIStore()
 const { show: showMenu } = useContextMenu()
 
 const remoteTooltip = computed(() => {
@@ -510,7 +512,7 @@ function pluginView(gv: GlobalViewRow): LeftPluginRowView {
     settingsTitle: t('common.settings'),
     pinned,
     pinTitle: pinned ? t('leftPane.unpin') : t('leftPane.pinToTop'),
-    active: activeGlobalViewId.value === gv.id
+    active: !uiStore.settingsActive && activeGlobalViewId.value === gv.id
   }
 }
 
@@ -974,6 +976,9 @@ function tabCountOf(item: OrderedItem): number {
 }
 
 function isItemActive(item: OrderedItem): boolean {
+  // 「设置」是独立激活态（伪项目）：它在激活时，左栏所有项目 / 浏览器 / 网页行都不高亮
+  // （高亮归左下「设置」按钮），否则会出现「中间是设置、左栏却还亮着上一个项目」的错位。
+  if (uiStore.settingsActive) return false
   if (item.type === 'project') {
     return (item.data as Project).id === projectStore.activeProjectId
   }
@@ -2255,6 +2260,17 @@ function cancelEdit() { editing.value = false }
 .left-plugins-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+/* 设置激活态（独立伪项目）：与左栏选中项目同一套高亮（bg-active + accent 图标） */
+.left-settings-btn.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+.left-settings-btn.active .left-settings-icon {
+  color: var(--accent-strong);
+}
+.left-settings-btn.active .left-settings-label {
+  font-weight: 600;
 }
 .left-version-pill {
   position: relative;
