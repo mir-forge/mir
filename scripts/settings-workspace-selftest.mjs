@@ -15,8 +15,12 @@
  *      最大 z-index（活动层 3 / .splitter 10）—— P1 回归：写成 1 会被对话区/浏览器层完全盖住；
  *   E. SettingsOverlay.vue 透传 mode；SettingsShell.vue 有 mode prop / is-workspace 分支 /
  *      workspace 下 nav 宽 208px / 目录栏有返回按钮；两个 locale 都有 settingsV2.nav.back；
+ *   G. 门禁盲区：`.center-pane` 模板上真的绑了 is-settings-open（值来自 settingsReplacesCenter）、
+ *      `<CenterPane>` 上没有裸 inert（静态 inert 恒生效会让主界面永远不可交互）、
+ *      CenterPane 的 webviewVisibilityEpoch 把「宿主被设置覆盖」信号（hostHidden）纳入派生；
  *   F. **变异自证**（全部只在内存里替换源码字符串，不写盘）：
- *        visibility → display、backdrop z-index → 0、去掉 :inert、给 CenterPane 加 v-show
+ *        visibility → display、backdrop z-index → 0、去掉 :inert、给 CenterPane 加 v-show、
+ *        删掉 is-settings-open class 绑定、注入裸 inert、摘掉 epoch 里的 hostHidden
  *      之后对应断言必须变红，证明它们不是恒真。
  *
  * 纯 Node，不启动 Electron，不碰任何用户数据。
@@ -142,6 +146,42 @@ function visibilityHiddenOk(src) {
   )
 }
 
+/** `<CenterPane>` 的属性串（剥掉两个显式允许的绑定 inert / host-hidden，其余全部参与匹配）。 */
+function stripAllowedBindings(attrs) {
+  return attrs.replace(/:inert="[^"]*"/, '').replace(/:host-hidden="[^"]*"/, '')
+}
+
+/** `<CenterPane>` 上不得出现裸 inert（静态 inert 恒生效 → 主界面永远不可交互）。 */
+function centerPaneNoBareInertOk(src) {
+  const attrs = centerPaneAttrsOf(src)
+  // `:inert` / `v-bind:inert` 的 inert 前面是 `:`，不会被这个「前置空白或行首」的模式命中
+  return attrs.length > 0 && !/(?:^|\s)inert(?=[\s=/>]|$)/.test(attrs)
+}
+
+/** `.center-pane` 容器的开始标签。 */
+function centerPaneDivTagOf(src) {
+  return /<div\b[^>]*class="center-pane"[^>]*>/.exec(src)?.[0] ?? ''
+}
+
+/** `.center-pane` 模板上真的绑了 is-settings-open，且值来自 settingsReplacesCenter。 */
+function centerPaneClassBindingOk(src) {
+  const tag = centerPaneDivTagOf(src)
+  return /:class="\{[^}]*'is-settings-open':\s*settingsReplacesCenter[^}]*\}"/.test(tag)
+}
+
+/** CenterPane 里 webviewVisibilityEpoch 这个 computed 的 body。 */
+function epochBodyOf(centerSource) {
+  const m = /const\s+webviewVisibilityEpoch\s*=\s*computed\(\(\)\s*=>\s*\{([\s\S]*?)\n\}\)/.exec(
+    centerSource
+  )
+  return m ? m[1] : ''
+}
+
+/** epoch 派生里是否含「宿主被设置覆盖」信号。 */
+function epochHasHostHiddenOk(centerSource) {
+  return /props\.hostHidden/.test(epochBodyOf(centerSource))
+}
+
 /* ── A. App.vue：SettingsOverlay 挂载点 ───────────────────────────────── */
 
 const centerRegion = centerPaneRegion(appSrc)
@@ -193,14 +233,13 @@ check(
 )
 
 check(
-  'B3 <CenterPane> 除 :inert 绑定外不含任何 overlay / settings 条件（按标签整体扫，不列举变量名）',
+  'B3 <CenterPane> 除 :inert / :host-hidden 两个显式绑定外不含任何 overlay / settings 条件（按标签整体扫，不列举变量名）',
   (() => {
     if (!centerPaneTag) return false
-    // 只剥掉 inert 这一个绑定，其余属性（含新增的 v-show / v-if / :class 条件）全部参与匹配
-    const rest = centerPaneAttrs.replace(/:inert="[^"]*"/, '')
-    return !/overlay|settings/i.test(rest)
+    // 只剥掉两个显式允许的绑定，其余属性（含新增的 v-show / v-if / :class 条件）全部参与匹配
+    return !/overlay|settings/i.test(stripAllowedBindings(centerPaneAttrs))
   })(),
-  `剥离 :inert 后的属性串：${centerPaneAttrs.replace(/:inert="[^"]*"/, '')}`
+  `剥离 :inert / :host-hidden 后的属性串：${stripAllowedBindings(centerPaneAttrs)}`
 )
 
 check(
@@ -377,6 +416,51 @@ check(
   /route: 'ai\.memory', labelKey: 'settingsV2\.nav\.memory'/.test(shellSrc)
 )
 
+/* ── G. 门禁盲区补齐（验收复验留下的 3 条） ───────────────────────────── */
+
+check(
+  "G1 App.vue 模板的 .center-pane 标签上真的绑了 is-settings-open（值来自 settingsReplacesCenter）",
+  centerPaneClassBindingOk(appSrc),
+  `实际标签：${centerPaneDivTagOf(appSrc) || '(未找到)'}`
+)
+
+check(
+  'G2 <CenterPane> 上不得出现裸 inert（静态 inert 恒生效 → 主界面永远不可交互）',
+  centerPaneNoBareInertOk(appSrc),
+  `实际属性串：${centerPaneAttrs}`
+)
+
+check(
+  'G3 CenterPane 声明 hostHidden prop（默认 false）',
+  /withDefaults\(defineProps<\{\s*hostHidden\?:\s*boolean\s*\}>\(\),\s*\{\s*hostHidden:\s*false\s*\}\)/.test(centerSrc),
+  'CenterPane.vue 里找不到 hostHidden prop 声明'
+)
+
+check(
+  'G4 App.vue 把 settingsReplacesCenter 传给 :host-hidden',
+  /:host-hidden="settingsReplacesCenter"/.test(centerPaneAttrs),
+  `实际属性串：${centerPaneAttrs}`
+)
+
+check(
+  'G5 CenterPane 的 webviewVisibilityEpoch 派生里含 hostHidden 信号（设置开关会各重测一次 webview 可见性）',
+  epochHasHostHiddenOk(centerSrc),
+  `epoch body：${epochBodyOf(centerSrc) || '(未找到 webviewVisibilityEpoch)'}`
+)
+
+check(
+  'G6 CenterPane 的 provide(WEBVIEW_VISIBILITY_EPOCH, webviewVisibilityEpoch) 未被改动',
+  centerSrc.includes('provide(WEBVIEW_VISIBILITY_EPOCH, webviewVisibilityEpoch)')
+)
+
+check(
+  'G7 死规则 .shell-content.is-workspace 已删除（与基线 .shell-content { min-width: 0 } 重复）',
+  !/\.shell-content\.is-workspace\s*\{/.test(styleOf(shellSrc)) &&
+    !/'is-workspace':\s*workspaceSurface[^}]*\}\"/.test(
+      /<main\s+class="shell-content"[^>]*>/.exec(shellSrc)?.[0] ?? ''
+    )
+)
+
 /* ── F. 变异自证：每条关键断言都必须能被「已知回归」打红 ───────────────── */
 
 /* F1：visibility → display（会销毁 webview compositor 状态） */
@@ -424,6 +508,36 @@ check('F8 变异自证前提：可向 <CenterPane> 注入 v-show', mutatedVShow 
 check(
   'F9 变异自证：注入 v-show="!settingsOpen" 后 B2 断言必须失败（不再按变量名白名单漏判）',
   centerPaneNoVShowOk(appSrc) && !centerPaneNoVShowOk(mutatedVShow)
+)
+
+/* F10：删掉 .center-pane 上的 is-settings-open class 绑定（G1 的盲区） */
+const mutatedClass = appSrc.replace(
+  /\s*:class="\{\s*'is-settings-open':\s*settingsReplacesCenter\s*\}"/,
+  ''
+)
+check('F10 变异自证前提：.center-pane 上的 is-settings-open 绑定可被删除', mutatedClass !== appSrc)
+check(
+  'F11 变异自证：删掉 is-settings-open class 绑定后 G1 断言必须失败',
+  centerPaneClassBindingOk(appSrc) && !centerPaneClassBindingOk(mutatedClass)
+)
+
+/* F12：给 <CenterPane> 写一个静态 inert=""（G2 的盲区） */
+const mutatedBareInert = appSrc.replace(
+  /(<CenterPane\b[^>]*?)(\s*\/?>)/,
+  '$1 inert=""$2'
+)
+check('F12 变异自证前提：可向 <CenterPane> 注入静态 inert', mutatedBareInert !== appSrc)
+check(
+  'F13 变异自证：注入静态 inert="" 后 G2 断言必须失败',
+  centerPaneNoBareInertOk(appSrc) && !centerPaneNoBareInertOk(mutatedBareInert)
+)
+
+/* F14：摘掉 epoch 里的 hostHidden 信号（G5 的盲区） */
+const mutatedEpoch = centerSrc.replace(/^\s*parts\.push\(`h:\$\{props\.hostHidden[^\n]*\n/m, '')
+check('F14 变异自证前提：epoch 里的 hostHidden push 行可被删除', mutatedEpoch !== centerSrc)
+check(
+  'F15 变异自证：摘掉 hostHidden 后 G5 断言必须失败',
+  epochHasHostHiddenOk(centerSrc) && !epochHasHostHiddenOk(mutatedEpoch)
 )
 
 /* ── 汇总 ─────────────────────────────────────────────────────────────── */

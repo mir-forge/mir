@@ -138,7 +138,7 @@
         </aside>
 
         <!-- Right content -->
-        <main class="shell-content" :class="{ 'is-flush': isFlushRoute && !searching, 'is-workspace': workspaceSurface }">
+        <main class="shell-content" :class="{ 'is-flush': isFlushRoute && !searching }">
           <!-- Search results -->
           <div v-if="searching" class="shell-results">
             <div class="shell-results-head">
@@ -929,6 +929,9 @@ onBeforeUnmount(() => {
 
 /* ── Content ─────────────────────────────────────────────────────────── */
 
+/* 内容区宽度取舍：窄窗口（如 1280px：260 左栏 + 208 目录 + 34 右栏）下这里可能只剩 ~448px，
+   个别控件（SettingSecretInput 的 min-width: 220px 等）会横向滚动 —— 可接受的降级：
+   真溢出时由本元素的 overflow 接管滚动，不另设最小宽度（避免把正常宽度下的布局也钉死）。 */
 .shell-content {
   flex: 1;
   min-width: 0;
@@ -940,13 +943,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-}
-
-/* workspace 模式：窄窗口（如 1280px：260 左栏 + 208 目录 + 34 右栏）下内容区可能只剩 ~448px，
-   个别控件（SettingSecretInput 的 min-width: 220px 等）会横向滚动。这里只做 min-width: 0 兜底，
-   不硬设最小宽度（避免把正常宽度下的布局也钉死）；真溢出时由 .shell-content 的 overflow 接管滚动。 */
-.shell-content.is-workspace {
-  min-width: 0;
 }
 
 .shell-flush {

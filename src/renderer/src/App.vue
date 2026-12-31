@@ -20,8 +20,10 @@
              值用 `? '' : undefined`（不是布尔 false）：Vue 的 patchAttr 不把 inert 当特殊布尔属性，
              传 false 在属性路径下会渲染成 inert="false"（HTML 里「属性存在即生效」）。
              inert 通过 fallthrough 落到 CenterPane 唯一根节点 .center-pane-inner 上；
-             settingsReplacesCenter 变 false（关闭设置 / 开 live preview）时立刻移除。 -->
-        <CenterPane v-if="startupReady" :inert="settingsReplacesCenter ? '' : undefined" />
+             settingsReplacesCenter 变 false（关闭设置 / 开 live preview）时立刻移除。
+             :host-hidden 只用于把「中间区被覆盖」并入 CenterPane 的 webviewVisibilityEpoch，
+             让设置开关时各重测一次 webview 可见性（否则关闭设置后 guest 可能停留在休眠态）。 -->
+        <CenterPane v-if="startupReady" :inert="settingsReplacesCenter ? '' : undefined" :host-hidden="settingsReplacesCenter" />
         <!-- 设置打开时占用「中间主区」（状态 B：项目列表 → 设置目录 208px → 设置内容 → 右栏）。
              设置只替换「会话列表 + 对话窗口」这两段，最左项目列表与最右右栏两态都保留。
              CenterPane 不卸载、不改 DOM 顺序，只用 CSS visibility / inert 隐藏（见下方样式）。 -->
