@@ -6,14 +6,18 @@
  * `.center-pane`，成为「项目列表 → 设置目录 208px → 设置内容 flex:1 → 右栏」的中间区。
  * 这条链路全是 CSS/DOM 层面的约定，没有类型系统兜底，所以用源码断言钉住：
  *
- *   1. App.vue 的 `<SettingsOverlay` 在 `.center-pane` 内、全局浮层区不再有它；
- *   2. App.vue 的 `<CenterPane` 仍是 `v-if="startupReady"`（没被加上 overlayMode 之类条件）；
- *   3. 隐藏中间区只用 `visibility: hidden`，不存在对 `.center-pane` 的 `display: none` / `v-show`
- *      （display:none 会销毁 <webview> guest 的 compositor 状态，切回对话要整页重载）；
- *   4. SettingsOverlay.vue 透传 mode；SettingsShell.vue 有 mode prop / is-workspace 分支 /
+ *   A. App.vue 的 `<SettingsOverlay` 在 `.center-pane` 内、全局浮层区不再有它；
+ *   B. `<CenterPane>` 仍只受 `v-if="startupReady"` 控制，不被 v-show / overlay 状态污染，
+ *      且设置打开时整棵子树带 inert（退出 tab 序 / 点击 / 辅助技术焦点）；
+ *   C. 隐藏中间区只用 `visibility`（严禁 `display: none` / `v-show`，会销毁 webview compositor 状态），
+ *      并对 CenterPane 里自带 `visibility: visible` 的三个活动层做 :deep 强制隐藏；
+ *   D. **z-index**：`.shell-backdrop.is-workspace` 的 z-index 必须高于 CenterPane 内出现过的
+ *      最大 z-index（活动层 3 / .splitter 10）—— P1 回归：写成 1 会被对话区/浏览器层完全盖住；
+ *   E. SettingsOverlay.vue 透传 mode；SettingsShell.vue 有 mode prop / is-workspace 分支 /
  *      workspace 下 nav 宽 208px / 目录栏有返回按钮；两个 locale 都有 settingsV2.nav.back；
- *   5. **变异自证**：把 App.vue 源码里的 `visibility: hidden` 换成 `display: none`（仅内存字符串替换，
- *      不写盘）后，第 3 条断言必须失败 —— 证明断言不是恒真。
+ *   F. **变异自证**（全部只在内存里替换源码字符串，不写盘）：
+ *        visibility → display、backdrop z-index → 0、去掉 :inert、给 CenterPane 加 v-show
+ *      之后对应断言必须变红，证明它们不是恒真。
  *
  * 纯 Node，不启动 Electron，不碰任何用户数据。
  * 运行：node scripts/settings-workspace-selftest.mjs（或 npm run settings-workspace:selftest）
@@ -38,12 +42,13 @@ function check(name, ok, detail = '') {
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 
 const appSrc = read('src/renderer/src/App.vue')
+const centerSrc = read('src/renderer/src/components/center/CenterPane.vue')
 const overlaySrc = read('src/renderer/src/components/SettingsOverlay.vue')
 const shellSrc = read('src/renderer/src/components/settings/SettingsShell.vue')
 const zh = JSON.parse(read('src/renderer/src/i18n/locales/zh-CN.json'))
 const en = JSON.parse(read('src/renderer/src/i18n/locales/en.json'))
 
-/* ── 源码切片工具 ─────────────────────────────────────────────────────── */
+/* ── 源码切片 / 解析工具 ──────────────────────────────────────────────── */
 
 /** 取 `.center-pane` 那一段模板（`<div class="center-pane"` → `<!-- Splitter R -->`）。 */
 function centerPaneRegion(src) {
@@ -61,12 +66,35 @@ function globalModalsRegion(src) {
   return end === -1 ? src.slice(start) : src.slice(start, end)
 }
 
-/** 取 `.center-pane` 相关的 <style> 规则（只看选择器里带 `.center-pane` 的规则，注释先剥掉）。 */
+/** 取 `<CenterPane ... />` 整个标签（含跨行属性）。 */
+function centerPaneTagOf(src) {
+  return /<CenterPane\b[^>]*>/.exec(src)?.[0] ?? ''
+}
+
+/** `<CenterPane>` 的属性串（去掉标签名与结尾的 `/`、`>`）。 */
+function centerPaneAttrsOf(src) {
+  return centerPaneTagOf(src)
+    .replace(/^<CenterPane\b/, '')
+    .replace(/\/?>$/, '')
+    .trim()
+}
+
+/** 取 <style> 片段并剥掉 CSS 注释（注释里的「display: none」「z-index」描述不算规则）。 */
+function styleOf(src) {
+  const i = src.indexOf('<style')
+  if (i === -1) return ''
+  return src.slice(i).replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+/** 取指定选择器的规则体（选择器用正则片段给出）。 */
+function ruleBodyOf(src, selectorRe) {
+  const m = new RegExp(`${selectorRe}\\s*\\{([^}]*)\\}`).exec(styleOf(src))
+  return m ? m[1] : ''
+}
+
+/** 取 `.center-pane` 相关的全部规则（选择器里带 `.center-pane` 的）。 */
 function centerPaneStyleRules(src) {
-  const styleStart = src.indexOf('<style')
-  if (styleStart === -1) return ''
-  // 注释里的「display: none」之类的描述文字不算规则，必须先剔掉
-  const style = src.slice(styleStart).replace(/\/\*[\s\S]*?\*\//g, '')
+  const style = styleOf(src)
   const out = []
   const re = /([^{}]*\.center-pane[^{}]*)\{([^}]*)\}/g
   let m
@@ -74,7 +102,47 @@ function centerPaneStyleRules(src) {
   return out.join('\n')
 }
 
-/* ── 1. App.vue：SettingsOverlay 挂载点 ───────────────────────────────── */
+function zIndexOfRuleBody(body) {
+  const m = /z-index:\s*(-?\d+)/.exec(body)
+  return m ? Number(m[1]) : null
+}
+
+/** `.shell-backdrop.is-workspace` 的 z-index（未声明 → null）。 */
+function backdropZIndexOf(shellSource) {
+  return zIndexOfRuleBody(ruleBodyOf(shellSource, '\\.shell-backdrop\\.is-workspace'))
+}
+
+/** CenterPane.vue 里出现过的最大 z-index（没有则 0）。 */
+function centerPaneMaxZIndexOf(centerSource) {
+  let max = 0
+  const re = /z-index:\s*(-?\d+)/g
+  let m
+  while ((m = re.exec(styleOf(centerSource)))) max = Math.max(max, Number(m[1]))
+  return max
+}
+
+/** CenterPane 的 inert 绑定是否到位（且 false 时会真的移除属性）。 */
+function centerPaneInertOk(src) {
+  const attrs = centerPaneAttrsOf(src)
+  return /:inert="settingsReplacesCenter\s*\?\s*''\s*:\s*undefined"/.test(attrs)
+}
+
+/** `<CenterPane>` 是否没有 v-show。 */
+function centerPaneNoVShowOk(src) {
+  const attrs = centerPaneAttrsOf(src)
+  return attrs.length > 0 && !/\bv-show\b/.test(attrs)
+}
+
+/** 中间区隐藏是否只用 visibility（且没有 display: none）。 */
+function visibilityHiddenOk(src) {
+  const rules = centerPaneStyleRules(src)
+  return (
+    /\.center-pane\.is-settings-open[^{]*\.center-pane-inner[^{]*\{[^}]*visibility:\s*hidden/.test(rules) &&
+    !/display:\s*none/.test(rules)
+  )
+}
+
+/* ── A. App.vue：SettingsOverlay 挂载点 ───────────────────────────────── */
 
 const centerRegion = centerPaneRegion(appSrc)
 const modalsRegion = globalModalsRegion(appSrc)
@@ -107,152 +175,255 @@ check(
   })()
 )
 
-/* ── 2. App.vue：CenterPane 挂载条件不能被 overlay 状态污染 ───────────── */
+/* ── B. CenterPane：不卸载、不被条件污染、打开设置时 inert ─────────────── */
 
-const centerPaneTag = /<CenterPane\b[^>]*>/.exec(appSrc)?.[0] ?? ''
+const centerPaneTag = centerPaneTagOf(appSrc)
+const centerPaneAttrs = centerPaneAttrsOf(appSrc)
+
 check(
-  'A5 <CenterPane> 仍是 v-if="startupReady"',
-  /v-if="startupReady"/.test(centerPaneTag),
-  `实际标签：${centerPaneTag || '(未找到)'}`
-)
-check(
-  'A6 <CenterPane> 没有被加上 overlayMode / settingsReplacesCenter 之类的条件',
-  centerPaneTag.length > 0 && !/overlayMode|settingsReplacesCenter|settingsLivePreview/.test(centerPaneTag),
-  `实际标签：${centerPaneTag}`
+  'B1 <CenterPane> 仍是 v-if="startupReady"，且只有一个 v-if',
+  /v-if="startupReady"/.test(centerPaneAttrs) && (centerPaneAttrs.match(/\bv-if=/g) ?? []).length === 1,
+  `实际属性串：${centerPaneAttrs || '(未找到 <CenterPane>)'}`
 )
 
-const centerPaneDivTag = /<div\b[^>]*class="center-pane"[^>]*>/.exec(appSrc)?.[0] ?? ''
 check(
-  'A7 .center-pane 容器本身没有 v-show / v-if（不整块卸载中间区）',
-  centerPaneDivTag.length > 0 && !/\bv-show\b|\bv-if\b/.test(centerPaneDivTag),
-  `实际标签：${centerPaneDivTag || '(未找到)'}`
+  'B2 <CenterPane> 的属性串里不出现 v-show（任何隐藏开关都不行，直接查整个标签）',
+  centerPaneNoVShowOk(appSrc),
+  `实际属性串：${centerPaneAttrs}`
 )
 
-/* ── 3. App.vue：隐藏中间区只用 visibility ────────────────────────────── */
+check(
+  'B3 <CenterPane> 除 :inert 绑定外不含任何 overlay / settings 条件（按标签整体扫，不列举变量名）',
+  (() => {
+    if (!centerPaneTag) return false
+    // 只剥掉 inert 这一个绑定，其余属性（含新增的 v-show / v-if / :class 条件）全部参与匹配
+    const rest = centerPaneAttrs.replace(/:inert="[^"]*"/, '')
+    return !/overlay|settings/i.test(rest)
+  })(),
+  `剥离 :inert 后的属性串：${centerPaneAttrs.replace(/:inert="[^"]*"/, '')}`
+)
+
+check(
+  'B4 .center-pane 容器本身没有 v-show / v-if（不整块卸载中间区）',
+  (() => {
+    const tag = /<div\b[^>]*class="center-pane"[^>]*>/.exec(appSrc)?.[0] ?? ''
+    return tag.length > 0 && !/\bv-show\b|\bv-if\b/.test(tag)
+  })(),
+  `实际标签：${/<div\b[^>]*class="center-pane"[^>]*>/.exec(appSrc)?.[0] ?? '(未找到)'}`
+)
+
+check(
+  "B5 设置打开时 <CenterPane> 整棵子树带 inert（:inert=\"settingsReplacesCenter ? '' : undefined\"）",
+  centerPaneInertOk(appSrc),
+  `实际属性串：${centerPaneAttrs}`
+)
+
+check(
+  'B6 inert 绑定用 `? \'\' : undefined`（Vue 不把 inert 当特殊布尔属性，传 false 会渲染成 inert="false" 恒生效）',
+  /:inert="settingsReplacesCenter\s*\?\s*''\s*:\s*undefined"/.test(centerPaneAttrs) &&
+    /const\s+settingsReplacesCenter\s*=\s*computed\(\s*\(\)\s*=>\s*uiStore\.overlayMode\s*===\s*'settings'\s*&&\s*!uiStore\.settingsLivePreview\s*\)/.test(
+      appSrc
+    ),
+  'inert 表达式或 settingsReplacesCenter 定义（含 !settingsLivePreview）不符'
+)
+
+/* ── C. 隐藏只走 visibility ───────────────────────────────────────────── */
 
 const paneRules = centerPaneStyleRules(appSrc)
 
 check(
-  'A8 .center-pane 有 position: relative（给 absolute 设置层做定位父级）',
+  'C1 .center-pane 有 position: relative（给 absolute 设置层做定位父级）',
   /\.center-pane\s*\{[^}]*position:\s*relative/.test(paneRules),
   `实际规则：\n${paneRules}`
 )
 
 check(
-  'A9 .center-pane.is-settings-open 用 visibility: hidden 隐藏 .center-pane-inner',
+  'C2 .center-pane.is-settings-open 用 visibility: hidden 隐藏 .center-pane-inner',
   /\.center-pane\.is-settings-open[^{]*\.center-pane-inner[^{]*\{[^}]*visibility:\s*hidden/.test(paneRules),
   `实际规则：\n${paneRules}`
 )
 
 check(
-  'A10 .center-pane 相关规则里不存在 display: none（会销毁 webview compositor 状态）',
+  'C3 .center-pane 相关规则里不存在 display: none（会销毁 webview compositor 状态）',
   paneRules.length > 0 && !/display:\s*none/.test(paneRules),
   `实际规则：\n${paneRules}`
 )
 
+const activeLayerSelectors = [
+  '.project-pane-layer.project-pane-active',
+  '.browser-panel-host',
+  '.standalone-browser-slot'
+]
+
 check(
-  'A11 App.vue 里 settingsReplacesCenter 的判定含 !uiStore.settingsLivePreview（live preview 不替换中间区）',
-  /const\s+settingsReplacesCenter\s*=\s*computed\(\s*\(\)\s*=>\s*uiStore\.overlayMode\s*===\s*'settings'\s*&&\s*!uiStore\.settingsLivePreview\s*\)/.test(
-    appSrc
-  ),
-  '未找到期望的 computed 定义'
+  'C4 App.vue 用 :deep 强制隐藏 CenterPane 的三个活动层（它们自带 visibility: visible，继承的 hidden 无效）',
+  activeLayerSelectors.every((sel) => {
+    const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(
+      '\\.center-pane\\.is-settings-open\\s*:deep\\([^)]*' +
+        esc +
+        '\\)[^{]*\\{[^}]*visibility:\\s*hidden'
+    )
+    return re.test(paneRules)
+  }),
+  `实际规则：\n${paneRules}`
 )
 
-/* ── 4. SettingsOverlay / SettingsShell / i18n ───────────────────────── */
+check(
+  'C5 这三个类名仍存在于 CenterPane.vue（:deep 耦合的前提；被改名就会在这里变红）',
+  /\.project-pane-layer\.project-pane-active\s*\{/.test(centerSrc) &&
+    /\.browser-panel-host\s*\{/.test(centerSrc) &&
+    /\.standalone-browser-slot\s*\{/.test(centerSrc),
+  'CenterPane.vue 里找不到对应的活动层类名'
+)
+
+/* ── D. z-index：设置层必须盖住 CenterPane（P1 回归） ─────────────────── */
+
+const backdropZ = backdropZIndexOf(shellSrc)
+const centerMaxZ = centerPaneMaxZIndexOf(centerSrc)
 
 check(
-  'B1 SettingsOverlay.vue 声明 mode prop（overlay | workspace，默认 overlay）并透传给 SettingsShell',
+  'D1 .shell-backdrop.is-workspace 规则存在且声明了 z-index',
+  backdropZ !== null,
+  `解析到的 z-index：${JSON.stringify(backdropZ)}`
+)
+
+check(
+  'D2 .shell-backdrop.is-workspace 的 z-index > 10（CenterPane 内 .splitter 的 10，低于它就被盖住）',
+  backdropZ !== null && backdropZ > 10,
+  `实际 z-index=${backdropZ}`
+)
+
+check(
+  `D3 .shell-backdrop.is-workspace 的 z-index > CenterPane.vue 里最大 z-index（当前解析到 ${centerMaxZ}）`,
+  backdropZ !== null && backdropZ > centerMaxZ,
+  `backdrop=${backdropZ}，CenterPane max=${centerMaxZ}`
+)
+
+check(
+  'D4 workspace 设置表面是不透明的（有 background，且 backdrop-filter: none）',
+  (() => {
+    const body = ruleBodyOf(shellSrc, '\\.shell-backdrop\\.is-workspace')
+    return /background:\s*var\(--bg-/.test(body) && /backdrop-filter:\s*none/.test(body)
+  })(),
+  `实际规则体：${ruleBodyOf(shellSrc, '\\.shell-backdrop\\.is-workspace')}`
+)
+
+/* ── E. SettingsOverlay / SettingsShell / i18n ───────────────────────── */
+
+check(
+  'E1 SettingsOverlay.vue 声明 mode prop（overlay | workspace，默认 overlay）并透传给 SettingsShell',
   /defineProps<\{\s*mode\?:\s*'overlay'\s*\|\s*'workspace'\s*\}>\(\)/.test(overlaySrc) &&
     /\{\s*mode:\s*'overlay'\s*\}/.test(overlaySrc) &&
     /<SettingsShell\s+:mode="mode"/.test(overlaySrc)
 )
 
 check(
-  'B2 SettingsShell.vue 声明 mode prop 并派生 workspace / workspaceSurface',
+  'E2 SettingsShell.vue 声明 mode prop 并派生 workspace / workspaceSurface',
   /defineProps<\{\s*mode\?:\s*'overlay'\s*\|\s*'workspace'\s*\}>\(\)/.test(shellSrc) &&
     /const\s+workspace\s*=\s*computed\(\(\)\s*=>\s*props\.mode\s*===\s*'workspace'\)/.test(shellSrc) &&
     /const\s+workspaceSurface\s*=\s*computed\(\(\)\s*=>\s*workspace\.value\s*&&\s*!livePreview\.value\)/.test(shellSrc)
 )
 
 check(
-  "B3 SettingsShell.vue 根节点挂 is-workspace class（backdrop + panel + nav）",
+  "E3 SettingsShell.vue 根节点挂 is-workspace class（backdrop + panel + nav）",
   /'is-workspace':\s*workspaceSurface/.test(shellSrc) &&
     /class="shell-nav"\s+:class="\{\s*'is-workspace':\s*workspaceSurface\s*\}"/.test(shellSrc)
 )
 
 check(
-  'B4 workspace 模式下 .shell-backdrop 是 absolute inset:0（不再 fixed 全屏遮罩）',
-  /\.shell-backdrop\.is-workspace\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/.test(shellSrc) &&
-    /\.shell-backdrop\.is-workspace\s*\{[^}]*backdrop-filter:\s*none/.test(shellSrc)
+  'E4 workspace 模式下 .shell-backdrop 是 absolute inset:0（不再 fixed 全屏遮罩）',
+  /\.shell-backdrop\.is-workspace\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/.test(shellSrc)
 )
 
 check(
-  'B5 workspace 模式下 .shell-nav 宽 208px',
+  'E5 workspace 模式下 .shell-nav 宽 208px',
   /\.shell-nav\.is-workspace\s*\{[^}]*width:\s*208px/.test(shellSrc)
 )
 
 check(
-  'B6 workspace 模式下隐藏 topbar，目录栏顶部有「返回」按钮调用 close()',
+  'E6 workspace 模式下隐藏 topbar，目录栏顶部有「返回」按钮调用 close()',
   /<header\s+v-if="!workspaceSurface"\s+class="shell-topbar"/.test(shellSrc) &&
     /class="shell-back-btn"[\s\S]{0,200}@click="close"/.test(shellSrc) &&
     /t\('settingsV2\.nav\.back'\)/.test(shellSrc)
 )
 
 check(
-  'B7 workspace 模式下实时预览 eye 切换仍可用（目录栏顶部）',
+  'E7 workspace 模式下实时预览 eye 切换仍可用（目录栏顶部）',
   /class="shell-nav-top"[\s\S]{0,900}@click="toggleLivePreview"/.test(shellSrc)
 )
 
 check(
-  'B8 workspace 模式下 role="dialog" / aria-modal 去掉（不再是模态）',
+  'E8 workspace 模式下 role="dialog" / aria-modal 去掉（不再是模态）',
   /:role="workspaceSurface \? undefined : 'dialog'"/.test(shellSrc) &&
     /:aria-modal="workspaceSurface \? undefined : 'true'"/.test(shellSrc)
 )
 
 check(
-  'B9 workspace 模式下点空白不关设置（onBackdropClick 早退）',
+  'E9 workspace 模式下点空白不关设置（onBackdropClick 早退）',
   /function\s+onBackdropClick\(\)\s*\{[\s\S]{0,200}if\s*\(livePreview\.value\s*\|\|\s*workspaceSurface\.value\)\s*return/.test(
     shellSrc
   )
 )
 
 check(
-  'B10 两个 locale 都有 settingsV2.nav.back（zh=返回 / en=Back）',
+  'E10 两个 locale 都有 settingsV2.nav.back（zh=返回 / en=Back）',
   zh?.settingsV2?.nav?.back === '返回' && en?.settingsV2?.nav?.back === 'Back',
   `zh=${JSON.stringify(zh?.settingsV2?.nav?.back)} en=${JSON.stringify(en?.settingsV2?.nav?.back)}`
 )
 
 check(
-  "B11 SettingsShell navGroups 的 ai.memory 条目保持原样（memory-library 门禁依赖这一行）",
+  "E11 SettingsShell navGroups 的 ai.memory 条目保持原样（memory-library 门禁依赖这一行）",
   /route: 'ai\.memory', labelKey: 'settingsV2\.nav\.memory'/.test(shellSrc)
 )
 
-/* ── 5. 变异自证：把 visibility 换成 display 后断言必须变红 ───────────── */
+/* ── F. 变异自证：每条关键断言都必须能被「已知回归」打红 ───────────────── */
 
-function visibilityHiddenOk(src) {
-  const rules = centerPaneStyleRules(src)
-  return (
-    /\.center-pane\.is-settings-open[^{]*\.center-pane-inner[^{]*\{[^}]*visibility:\s*hidden/.test(rules) &&
-    !/display:\s*none/.test(rules)
-  )
-}
-
-const mutated = appSrc.replace(
+/* F1：visibility → display（会销毁 webview compositor 状态） */
+const mutatedVis = appSrc.replace(
   /(\.center-pane\.is-settings-open[^{]*\.center-pane-inner[^{]*\{[^}]*?)visibility:\s*hidden/,
   '$1display: none'
 )
+check('F1 变异自证前提：源码里确实存在可被替换的 visibility: hidden', mutatedVis !== appSrc)
 check(
-  'C1 变异自证前提：源码里确实存在可被替换的 visibility: hidden',
-  mutated !== appSrc,
-  '内存替换没有命中任何文本'
+  'F2 变异自证：visibility → display 后 C2/C3 断言必须失败（不是恒真）',
+  visibilityHiddenOk(appSrc) && !visibilityHiddenOk(mutatedVis)
 )
 check(
-  'C2 变异自证：visibility → display 后 A9/A10 断言必须失败（不是恒真）',
-  visibilityHiddenOk(appSrc) && !visibilityHiddenOk(mutated)
+  'F3 变异自证：display: none 变异被 C3 单独捕获',
+  /display:\s*none/.test(centerPaneStyleRules(mutatedVis))
 )
+
+/* F4：backdrop z-index 改 0（P1 原样复现） */
+const mutatedZ = shellSrc.replace(
+  /(\.shell-backdrop\.is-workspace\s*\{[^}]*?)z-index:\s*\d+/,
+  '$1z-index: 0'
+)
+check('F4 变异自证前提：backdrop 的 z-index 可被替换', mutatedZ !== shellSrc)
 check(
-  'C3 变异自证：display: none 变异被 A10 单独捕获',
-  /display:\s*none/.test(centerPaneStyleRules(mutated))
+  'F5 变异自证：backdrop z-index → 0 后 D2/D3 断言必须失败（P1 不会再漏）',
+  backdropZIndexOf(mutatedZ) === 0 &&
+    !(backdropZIndexOf(mutatedZ) > 10) &&
+    !(backdropZIndexOf(mutatedZ) > centerPaneMaxZIndexOf(centerSrc))
+)
+
+/* F6：去掉 CenterPane 的 :inert 绑定 */
+const mutatedInert = appSrc.replace(/(<CenterPane\b[^>]*?)\s*:inert="[^"]*"/, '$1')
+check('F6 变异自证前提：<CenterPane> 上确实有 :inert 绑定可被摘掉', mutatedInert !== appSrc)
+check(
+  'F7 变异自证：摘掉 :inert 后 B5 断言必须失败',
+  centerPaneInertOk(appSrc) && !centerPaneInertOk(mutatedInert)
+)
+
+/* F8：给 CenterPane 塞一个 v-show（旧门禁的变量名白名单漏法） */
+const mutatedVShow = appSrc.replace(
+  /(<CenterPane\b[^>]*?)(\s*\/?>)/,
+  '$1 v-show="!settingsOpen"$2'
+)
+check('F8 变异自证前提：可向 <CenterPane> 注入 v-show', mutatedVShow !== appSrc)
+check(
+  'F9 变异自证：注入 v-show="!settingsOpen" 后 B2 断言必须失败（不再按变量名白名单漏判）',
+  centerPaneNoVShowOk(appSrc) && !centerPaneNoVShowOk(mutatedVShow)
 )
 
 /* ── 汇总 ─────────────────────────────────────────────────────────────── */

@@ -13,10 +13,18 @@
 
       <!-- Center pane -->
       <div class="center-pane" :class="{ 'is-settings-open': settingsReplacesCenter }" style="flex:1;min-width:0">
-        <CenterPane v-if="startupReady" />
+        <!-- inert：CenterPane 内部的活动层（.project-pane-layer.project-pane-active /
+             .browser-panel-host / .standalone-browser-slot）自己声明了 visibility: visible +
+             pointer-events: auto，继承自 .center-pane-inner 的 visibility: hidden 对它们无效；
+             inert 会让整棵子树退出 tab 序 / 点击 / 辅助技术焦点，且不销毁 webview。
+             值用 `? '' : undefined`（不是布尔 false）：Vue 的 patchAttr 不把 inert 当特殊布尔属性，
+             传 false 在属性路径下会渲染成 inert="false"（HTML 里「属性存在即生效」）。
+             inert 通过 fallthrough 落到 CenterPane 唯一根节点 .center-pane-inner 上；
+             settingsReplacesCenter 变 false（关闭设置 / 开 live preview）时立刻移除。 -->
+        <CenterPane v-if="startupReady" :inert="settingsReplacesCenter ? '' : undefined" />
         <!-- 设置打开时占用「中间主区」（状态 B：项目列表 → 设置目录 208px → 设置内容 → 右栏）。
              设置只替换「会话列表 + 对话窗口」这两段，最左项目列表与最右右栏两态都保留。
-             CenterPane 不卸载、不改 DOM 顺序，只用 CSS visibility 隐藏（见下方样式）。 -->
+             CenterPane 不卸载、不改 DOM 顺序，只用 CSS visibility / inert 隐藏（见下方样式）。 -->
         <SettingsOverlay v-if="uiStore.overlayMode" mode="workspace" @close="uiStore.closeOverlay()" />
       </div>
 
@@ -860,6 +868,20 @@ onUnmounted(() => {
    严禁改成 display: none 或 v-show —— 那会把 <webview> 从渲染树摘掉，guest 进程的
    compositor 状态随之销毁，切回对话要整页重载（用户明确禁止）。 */
 .center-pane.is-settings-open :deep(.center-pane-inner) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* visibility 是继承属性，但 CenterPane 里的三个活动层自己声明了
+   `visibility: visible; pointer-events: auto`（.project-pane-layer.project-pane-active /
+   .browser-panel-host / .standalone-browser-slot），会把继承来的 hidden 盖回去 ——
+   所以只隐藏 .center-pane-inner 对它们无效，这里按类名逐个强制隐藏。
+   取舍：这是跨组件内部类名的耦合（不改 CenterPane.vue 的前提下的唯一办法）；
+   门禁 settings-workspace:selftest 会断言这三个类名仍存在于 CenterPane.vue（被改名就变红），
+   且设置层本身还有不透明底色 + inert 兜底。 */
+.center-pane.is-settings-open :deep(.center-pane-inner .project-pane-layer.project-pane-active),
+.center-pane.is-settings-open :deep(.center-pane-inner .browser-panel-host),
+.center-pane.is-settings-open :deep(.center-pane-inner .standalone-browser-slot) {
   visibility: hidden;
   pointer-events: none;
 }

@@ -138,7 +138,7 @@
         </aside>
 
         <!-- Right content -->
-        <main class="shell-content" :class="{ 'is-flush': isFlushRoute && !searching }">
+        <main class="shell-content" :class="{ 'is-flush': isFlushRoute && !searching, 'is-workspace': workspaceSurface }">
           <!-- Search results -->
           <div v-if="searching" class="shell-results">
             <div class="shell-results-head">
@@ -618,11 +618,18 @@ onBeforeUnmount(() => {
 /* ── workspace 模式（占用中间主区）─────────────────────────────────────
    App.vue 把本组件挂在 .center-pane 里（absolute inset:0），所以这里不再是
    全屏模态遮罩，而是铺满中间区的一块普通表面：无 backdrop-filter、无半透明、
-   无圆角阴影。注意 workspaceSurface 与 livePreview 互斥，.is-live 规则不会被盖掉。 */
+   无圆角阴影。注意 workspaceSurface 与 livePreview 互斥，.is-live 规则不会被盖掉。
+
+   z-index 必须是 20：.center-pane-inner / .center-pane / .main-layout / .app 都没有
+   建立层叠上下文，所以这是根层叠上下文里直接比 z-index。CenterPane 内部的活动层
+   （.project-pane-layer.project-pane-active / .browser-panel-host / .standalone-browser-slot）
+   是 3、.splitter 是 10，低于它们设置会被对话区 / 浏览器层完全盖住（P1 回归）。
+   必须高于 CenterPane 内 .splitter 的 10，否则被覆盖；门禁 settings-workspace:selftest
+   会动态解析 CenterPane.vue 里的最大 z-index 并断言本值大于它。 */
 .shell-backdrop.is-workspace {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 20;
   background: var(--bg-primary);
   backdrop-filter: none;
   animation: none;
@@ -933,6 +940,13 @@ onBeforeUnmount(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* workspace 模式：窄窗口（如 1280px：260 左栏 + 208 目录 + 34 右栏）下内容区可能只剩 ~448px，
+   个别控件（SettingSecretInput 的 min-width: 220px 等）会横向滚动。这里只做 min-width: 0 兜底，
+   不硬设最小宽度（避免把正常宽度下的布局也钉死）；真溢出时由 .shell-content 的 overflow 接管滚动。 */
+.shell-content.is-workspace {
+  min-width: 0;
 }
 
 .shell-flush {
