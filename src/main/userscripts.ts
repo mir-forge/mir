@@ -17,6 +17,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as crypto from 'node:crypto'
 import { getStore } from './store'
+import { BROWSER_PARTITION, USERSCRIPTS_ANON_PARTITION } from '../shared/browserSession'
 import { getMirVersion } from './hotRuntime'
 import {
   DEFAULT_RUN_AT,
@@ -338,7 +339,7 @@ function cacheFileFor(url: string): string {
 }
 
 function fetchSession(): Electron.Session {
-  return session.fromPartition('persist:browser')
+  return session.fromPartition(BROWSER_PARTITION)
 }
 
 async function download(url: string, force: boolean): Promise<string> {
@@ -823,7 +824,7 @@ export async function gmXhr(request: GmXhrRequest): Promise<GmXhrResponse> {
   }
 
   const ses = request.anonymous
-    ? session.fromPartition('userscripts-anonymous')
+    ? session.fromPartition(USERSCRIPTS_ANON_PARTITION)
     : fetchSession()
 
   const controller = new AbortController()

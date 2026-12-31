@@ -52,7 +52,7 @@ import { invalidateStorageCache, measureStorageSpec, resolveStorageRoots } from 
 import { getTabLabelWorkingDirs } from './monitor'
 import { getState } from '../acp/sessionManager'
 import { getUpdaterInfo } from '../updater'
-import { BROWSER_PARTITION } from '../browserDownloads'
+import { BROWSER_PARTITION } from '../../shared/browserSession'
 
 /* ------------------------------- 阈值 / 常量 ------------------------------- */
 

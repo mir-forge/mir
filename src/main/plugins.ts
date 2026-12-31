@@ -1,4 +1,4 @@
-import { app, ipcMain, BrowserWindow, protocol, shell, dialog } from 'electron'
+import { app, ipcMain, BrowserWindow, protocol, shell, dialog, session } from 'electron'
 import { join, resolve, isAbsolute, dirname, delimiter } from 'path'
 import { pathToFileURL } from 'url'
 import { createRequire } from 'module'
@@ -11,6 +11,14 @@ import { getShellPath, buildAugmentedPathEnv, resolveExecutable } from '../share
 import { dispatchAssistantTask, ingestExternalEvent } from './assistant/taskCoordinator'
 import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
 import { BUILTIN_HARNESS_AGENT_ID } from '../shared/acp'
+import { toElectronProxyConfig, type NetworkProxyConfig } from '../shared/proxy'
+import { getCurrentProxyConfig } from './proxy'
+import {
+  addRequestFilter as addBrowserRequestFilter,
+  getRequestFilterStats as getBrowserRequestFilterStats,
+  type RequestFilterDetails,
+  type RequestFilterSpec
+} from './browserRequestFilter'
 import type { AcpMcpServerConfig } from '../shared/acp'
 import type {
   LoadedPluginTheme,
@@ -29,6 +37,7 @@ import type {
 } from '../shared/plugins'
 
 export type { PluginManifest, PluginMcpServerDeclaration }
+export type { RequestFilterDetails, RequestFilterSpec }
 
 const execAsync = promisify(execFile)
 const NPM_BIN = process.platform === 'win32' ? 'npm.cmd' : 'npm'
@@ -129,6 +138,15 @@ export interface MainPluginContext {
       }>
     >
     evalTarget: (targetId: number, code: string, opts?: { includeForeign?: boolean }) => Promise<unknown>
+    /**
+     * 注册 webview 请求过滤钩子（仅拦截 `<webview>` 的 http/https 请求，`persist:browser` 会话）。
+     * 自动挂到 ctx.onDispose，插件 reload / 卸载时摘除；返回的 dispose 函数幂等。
+     */
+    addRequestFilter: (spec: RequestFilterSpec) => () => void
+    /** 只读请求过滤统计：按插件 id 的 blocked 次数 + 进入插件判定阶段的请求总数 */
+    getRequestFilterStats: () => { blocked: Record<string, number>; evaluated: number }
+    /** 只读当前全局网络代理配置（写权限仍归 settings + applyGlobalProxy） */
+    getProxyConfig: () => NetworkProxyConfig
   }
   notify: (text: string, type?: 'info' | 'success' | 'error') => void
   onDispose: (fn: () => void | Promise<void>) => void
@@ -560,7 +578,19 @@ function getMainWindowOrFirst(): BrowserWindow | null {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null
 }
 
-function openPluginAuthWindow(options: PluginAuthWindowOptions): Promise<{ url: string | null; cancelled: boolean }> {
+async function openPluginAuthWindow(
+  options: PluginAuthWindowOptions
+): Promise<{ url: string | null; cancelled: boolean }> {
+  // 自定义 partition 是独立 session，不共享全局 applyGlobalProxy 的 setProxy 结果：
+  // 打开前把当前代理同步过去，避免登录页首屏直连。
+  if (options.partition) {
+    try {
+      const authSession = session.fromPartition(options.partition)
+      await authSession.setProxy(toElectronProxyConfig(getCurrentProxyConfig()))
+    } catch (err) {
+      console.warn('[plugins] failed to sync proxy to auth window partition:', err)
+    }
+  }
   return new Promise((resolvePromise) => {
     let settled = false
     const parent = getMainWindowOrFirst() ?? undefined
@@ -926,6 +956,26 @@ export function createMainContext(
           } catch (err) {
             throw err instanceof Error ? err : new Error(String(err))
           }
+        },
+        addRequestFilter(spec: RequestFilterSpec) {
+          assertNotDisposed('browser.addRequestFilter')
+          const dispose = addBrowserRequestFilter(pluginId, spec)
+          let cleaned = false
+          const wrapped = () => {
+            if (cleaned) return
+            cleaned = true
+            dispose()
+          }
+          disposables.push(wrapped)
+          return wrapped
+        },
+        getRequestFilterStats() {
+          assertNotDisposed('browser.getRequestFilterStats')
+          return getBrowserRequestFilterStats()
+        },
+        getProxyConfig() {
+          assertNotDisposed('browser.getProxyConfig')
+          return getCurrentProxyConfig()
         }
       },
       notify: (text: string, type: 'info' | 'success' | 'error' = 'info') => {

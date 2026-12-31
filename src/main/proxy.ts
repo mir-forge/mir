@@ -8,6 +8,7 @@ import {
   type NetworkProxyConfig
 } from '../shared/proxy'
 import { getStore } from './store'
+import { BROWSER_PARTITION, USERSCRIPTS_ANON_PARTITION } from '../shared/browserSession'
 
 export interface ProxyTestResult {
   ok: boolean
@@ -82,8 +83,8 @@ export async function applyGlobalProxy(rawConfig?: unknown): Promise<NetworkProx
   const electronProxy = toElectronProxyConfig(config)
   const sessions = [
     session.defaultSession,
-    session.fromPartition('persist:browser', { cache: true }),
-    session.fromPartition('userscripts-anonymous')
+    session.fromPartition(BROWSER_PARTITION, { cache: true }),
+    session.fromPartition(USERSCRIPTS_ANON_PARTITION)
   ]
 
   await Promise.all(
