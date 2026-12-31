@@ -644,8 +644,51 @@ export class TaskStore {
     return `${task.taskId}:${task.readyAt}:${task.revision}`
   }
 
+  /**
+   * Worker 本轮是否**仍在执行**（供 {@link queueInfo} 区分「执行中」与「等待下一轮」）。
+   *
+   * 判据全部来自账本自身字段，不依赖 ACP 会话实时状态（TaskStore 无会话注册表）：
+   * - 派发时 taskCoordinator 写入 `attempt.startedAt`；
+   * - Worker 轮次真正开始（`prompt-start`）时 `confirmDispatchTurnStart` 写入 `attempt.confirmedAt`；
+   * - 本轮结束（`prompt-end`）时 taskCoordinator 写入 `lastTurn.at`（重新派发只重置
+   *   attempt，**不清** lastTurn，因此必须用「lastTurn.at 与本轮起点比较」而不是「lastTurn 是否存在」）。
+   *
+   * 于是：本轮起点存在，且没有晚于（含等于）本轮起点的 lastTurn → 本轮还没结束 → 正在执行。
+   * 本轮起点取 `confirmedAt ?? startedAt`：即使 prompt-start 事件丢了（`confirmedAt` 为空），
+   * 只要已派发且未见本轮结束就按执行中展示；确实没跑起来的异常派发会在 60s 内被
+   * coordinator 的 dispatch 确认 watchdog 写成 blocked，不会长期误报。
+   */
+  isWorkerTurnRunning(task: AssistantTask): boolean {
+    const turnStart = task.attempt.confirmedAt ?? task.attempt.startedAt
+    if (typeof turnStart !== 'number' || !Number.isFinite(turnStart)) return false
+    const lastTurnAt = task.lastTurn?.at
+    if (typeof lastTurnAt !== 'number' || !Number.isFinite(lastTurnAt)) return true
+    return lastTurnAt < turnStart
+  }
+
+  /** 未完成上游依赖的展示名（working / open 两种「等依赖」文案共用） */
+  private pendingDependencyLabels(task: AssistantTask): string[] {
+    return task.dependsOn
+      .map((id) => this.findKnownTask(id))
+      .filter((t) => !t || t.status !== 'done')
+      .map((t) => t?.goal || t?.taskId || '上游任务')
+  }
+
   queueInfo(task: AssistantTask): Pick<AssistantTaskView, 'queueState' | 'queueText' | 'queueToken'> {
     if (task.status === 'working') {
+      // 等依赖的 working 任务（例如父需求单等待子步骤）：不能写成「等待 Worker 执行」
+      if (task.waitingOn === 'dependency') {
+        const pending = this.pendingDependencyLabels(task)
+        return {
+          queueState: 'waiting_dependency',
+          queueText: `执行中：等待 ${pending.join('、')}`,
+          queueToken: null
+        }
+      }
+      // Worker 本轮真正在跑（已派发且本轮未结束）：写「执行中」，不能一直停在「等待 Worker 执行」
+      if (this.isWorkerTurnRunning(task)) {
+        return { queueState: 'dispatched', queueText: '已派发，Worker 执行中', queueToken: null }
+      }
       return { queueState: 'dispatched', queueText: '已派发，等待 Worker 执行', queueToken: null }
     }
     if (task.status === 'blocked') {
@@ -667,10 +710,7 @@ export class TaskStore {
       }
     }
     if (task.waitingOn === 'dependency') {
-      const pending = task.dependsOn
-        .map((id) => this.findKnownTask(id))
-        .filter((t) => !t || t.status !== 'done')
-        .map((t) => t?.goal || t?.taskId || '上游任务')
+      const pending = this.pendingDependencyLabels(task)
       return {
         queueState: 'waiting_dependency',
         queueText: `排队中：等待 ${pending.join('、')}`,

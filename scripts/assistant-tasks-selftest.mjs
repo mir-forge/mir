@@ -3709,6 +3709,137 @@ async function run() {
     `16.6 cancelled step must sink below working, got ${orderRollup.activeSessions.map((s) => s.status).join(',')}`
   )
 
+  // 17. 副标题（queueText）不得把「Worker 正在执行」写成「等待 Worker 执行」
+  //     背景：queueState 派发后一直停在 dispatched，queueText 若只按 queueState 推导，
+  //     Worker 整个执行期间卡片副标题都是「已派发，等待 Worker 执行」（与上方状态「进行中 / 1 分支运行中」矛盾）。
+  {
+    const qDir = join(workDir, 'queue-text-state')
+    const qStore = new TaskStore(qDir)
+    const dep = qStore.createTask({ goal: '17 上游依赖任务' })
+    const t = qStore.createTask({ goal: '17 副标题任务', dependsOn: [dep.taskId] })
+    const base = Date.now()
+
+    // 17.1 派发落盘（attempt.startedAt 已写、本轮未结束）→ 已算「Worker 执行中」（不能一直写「等待」）
+    qStore.transitionTask(t.taskId, 'working', {
+      waitingOn: 'worker',
+      executorSessionId: 'sess-q17',
+      attempt: { count: 1, lastRequestId: 'req_q17', startedAt: base, confirmedAt: null }
+    })
+    const vDispatched = qStore.toView(qStore.getTask(t.taskId))
+    assert(
+      vDispatched.queueState === 'dispatched' && vDispatched.queueText === '已派发，Worker 执行中',
+      `17.1 dispatched-with-pending-turn should read as running, got ${vDispatched.queueState} / ${vDispatched.queueText}`
+    )
+
+    // 17.1b 无任何派发时间戳（旧数据 / 直接置 working，attempt 全空）→ 退回既有「等待 Worker 执行」
+    const t0 = qStore.createTask({ goal: '17.1b 无 attempt 时间戳的 working 任务' })
+    qStore.transitionTask(t0.taskId, 'working', { waitingOn: 'worker' })
+    const vNoAttempt = qStore.toView(qStore.getTask(t0.taskId))
+    assert(
+      vNoAttempt.queueState === 'dispatched' && vNoAttempt.queueText === '已派发，等待 Worker 执行',
+      `17.1b working task without attempt timestamps should keep legacy waiting text, got ${vNoAttempt.queueState} / ${vNoAttempt.queueText}`
+    )
+
+    // 17.2 Worker 本轮真正开跑（prompt-start → confirmDispatchTurnStart）→ 必须是「执行中」
+    qStore.confirmDispatchTurnStart('sess-q17', base + 10)
+    const vRunning = qStore.toView(qStore.getTask(t.taskId))
+    assert(
+      vRunning.queueState === 'dispatched' && vRunning.queueText === '已派发，Worker 执行中',
+      `17.2 running worker turn must not read as waiting, got ${vRunning.queueState} / ${vRunning.queueText}`
+    )
+    assert(
+      qStore.isWorkerTurnRunning(qStore.getTask(t.taskId)) === true,
+      '17.2 isWorkerTurnRunning should be true while the turn is in flight'
+    )
+
+    // 17.3 Worker 本轮结束（prompt-end 写 lastTurn）→ 文案恢复成「等待 Worker 执行」
+    qStore.transitionTask(t.taskId, 'working', {
+      actor: 'system',
+      reason: 'worker turn ended (end_turn)',
+      lastTurn: { at: base + 20, stopReason: 'end_turn', summary: '本轮跑完' }
+    })
+    const vTurnEnded = qStore.toView(qStore.getTask(t.taskId))
+    assert(
+      vTurnEnded.queueText === '已派发，等待 Worker 执行',
+      `17.3 turn ended should restore waiting text, got ${vTurnEnded.queueText}`
+    )
+    assert(
+      qStore.isWorkerTurnRunning(qStore.getTask(t.taskId)) === false,
+      '17.3 isWorkerTurnRunning should be false after the turn ended'
+    )
+
+    // 17.4 重新派发（lastTurn 不会被清）→ 旧的 lastTurn 早于新的 startedAt，必须再次显示「执行中」
+    qStore.transitionTask(t.taskId, 'working', {
+      actor: 'assistant',
+      reason: 'dispatched to worker',
+      waitingOn: 'worker',
+      attempt: { count: 2, lastRequestId: 'req_q17b', startedAt: base + 30, confirmedAt: null }
+    })
+    const vRedispatched = qStore.toView(qStore.getTask(t.taskId))
+    assert(
+      vRedispatched.queueText === '已派发，Worker 执行中',
+      `17.4 stale lastTurn from a previous attempt must not suppress the running text, got ${vRedispatched.queueText}`
+    )
+
+    // 17.5 同场景对抗用例：上一轮的 lastTurn 晚于 startedAt 但早于 confirmedAt → 本轮仍算执行中
+    const t2 = qStore.createTask({ goal: '17.5 confirmedAt 优先于 startedAt' })
+    const b2 = base + 100
+    qStore.transitionTask(t2.taskId, 'working', {
+      waitingOn: 'worker',
+      executorSessionId: 'sess-q17b',
+      attempt: { count: 1, lastRequestId: 'req_q17c', startedAt: b2, confirmedAt: null }
+    })
+    qStore.transitionTask(t2.taskId, 'working', {
+      actor: 'system',
+      reason: 'stale lastTurn',
+      lastTurn: { at: b2 + 5, stopReason: 'end_turn' }
+    })
+    // lastTurn.at 晚于 startedAt 但本轮 prompt-start 出现在更晚（b2 + 20）→ 以 confirmedAt 为本轮起点
+    qStore.confirmDispatchTurnStart('sess-q17b', b2 + 20)
+    const vConfirmWins = qStore.toView(qStore.getTask(t2.taskId))
+    assert(
+      vConfirmWins.queueText === '已派发，Worker 执行中',
+      `17.5 confirmedAt must win over startedAt when comparing with lastTurn.at, got ${vConfirmWins.queueText}`
+    )
+
+    // 17.6 working + waitingOn='dependency'（等依赖）不得写成「等待 Worker 执行」
+    const t3 = qStore.createTask({ goal: '17.6 等依赖的 working 任务', dependsOn: [dep.taskId] })
+    qStore.transitionTask(t3.taskId, 'working', { waitingOn: 'dependency' })
+    const vWaitingDep = qStore.toView(qStore.getTask(t3.taskId))
+    assert(
+      vWaitingDep.queueState === 'waiting_dependency' &&
+        vWaitingDep.queueText.includes('等待') &&
+        !vWaitingDep.queueText.includes('Worker'),
+      `17.6 working+dependency must not read as waiting for worker, got ${vWaitingDep.queueState} / ${vWaitingDep.queueText}`
+    )
+    assert(
+      vWaitingDep.queueText.includes('17 上游依赖任务'),
+      `17.6 dependency text should name the pending upstream task, got ${vWaitingDep.queueText}`
+    )
+
+    // 17.7 blocked（等用户 / 等审批）同样不得写成「等待 Worker 执行」
+    const t4 = qStore.createTask({ goal: '17.7 阻塞任务' })
+    qStore.transitionTask(t4.taskId, 'blocked', {
+      waitingOn: 'user',
+      attention: { kind: 'question', question: '选 A 还是 B？' }
+    })
+    const vBlocked = qStore.toView(qStore.getTask(t4.taskId))
+    assert(
+      vBlocked.queueState === 'blocked' &&
+        vBlocked.queueText.includes('选 A 还是 B？') &&
+        !vBlocked.queueText.includes('等待 Worker'),
+      `17.7 blocked task must show its own reason, got ${vBlocked.queueState} / ${vBlocked.queueText}`
+    )
+
+    // 17.8 open + waitingOn='dependency' 既有文案不变（回归护栏）
+    const t5 = qStore.createTask({ goal: '17.8 排队等待依赖', dependsOn: [dep.taskId] })
+    const vOpenDep = qStore.toView(qStore.getTask(t5.taskId))
+    assert(
+      vOpenDep.queueState === 'waiting_dependency' && vOpenDep.queueText.startsWith('排队中：等待 '),
+      `17.8 open+dependency keep legacy wording, got ${vOpenDep.queueState} / ${vOpenDep.queueText}`
+    )
+  }
+
   console.log('✓ assistant-tasks-selftest passed all assertions!')
 }
 
