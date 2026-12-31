@@ -168,6 +168,10 @@
             </div>
             <div class="pm-card-info">
               <div class="pm-card-name">
+                <span v-if="p.manifest.icon" class="pm-card-icon" aria-hidden="true">
+                  <img v-if="isPluginIconPath(p.manifest.icon)" :src="pluginIconUrl(p)" alt="" />
+                  <Icon v-else :name="p.manifest.icon" :size="16" />
+                </span>
                 {{ p.manifest.name }}
                 <span class="pm-card-version">v{{ p.manifest.version }}</span>
                 <span v-if="isInstalledThemePlugin(p)" class="pm-cap-badge">
@@ -188,6 +192,26 @@
               <div v-if="p.manifest.author" class="pm-card-author">by {{ p.manifest.author }}</div>
             </div>
             <div class="pm-card-actions">
+              <button
+                v-if="canOpenPluginPanel(p.manifest.id)"
+                class="pm-btn pm-btn-sm"
+                :disabled="!p.enabled"
+                :title="p.enabled ? t('plugins.entry.open') : t('plugins.entry.enableFirst')"
+                @click="openPluginEntry(p)"
+              >{{ t('plugins.entry.open') }}</button>
+              <button
+                v-if="pluginSettingsPlan(p.manifest)"
+                class="pm-btn pm-btn-sm"
+                :disabled="!p.enabled"
+                :title="p.enabled ? pluginSettingsTitle(p.manifest) : t('plugins.entry.enableFirst')"
+                @click="openPluginSettings(p.manifest)"
+              >{{ t('plugins.entry.settings') }}</button>
+              <button
+                v-if="pluginHomepageUrl(p.manifest)"
+                class="pm-btn pm-btn-sm"
+                :title="pluginHomepageUrl(p.manifest)"
+                @click="openPluginHomepage(p.manifest)"
+              >{{ t('plugins.entry.homepage') }}</button>
               <button
                 v-if="installedUpgradeEntry(p)"
                 class="pm-btn pm-btn-sm pm-btn-primary"
@@ -634,6 +658,20 @@
                 {{ t('plugins.market.manageInstalled') }}
               </button>
               <button
+                v-if="canOpenPluginPanel(entry.id)"
+                class="pm-btn pm-btn-sm"
+                :disabled="!isPluginEnabled(entry.id)"
+                :title="isPluginEnabled(entry.id) ? t('plugins.entry.open') : t('plugins.entry.enableFirst')"
+                @click="openMarketEntryPanel(entry)"
+              >{{ t('plugins.entry.open') }}</button>
+              <button
+                v-if="marketEntrySettingsPlan(entry)"
+                class="pm-btn pm-btn-sm"
+                :disabled="!isPluginEnabled(entry.id)"
+                :title="isPluginEnabled(entry.id) ? t('plugins.entry.settings') : t('plugins.entry.enableFirst')"
+                @click="openMarketEntrySettings(entry)"
+              >{{ t('plugins.entry.settings') }}</button>
+              <button
                 v-if="entry.intranetOnly"
                 class="pm-btn pm-btn-sm"
                 @click="openCustomGitForEntry(entry)"
@@ -674,6 +712,13 @@ import { isPluginUpgradeAvailable } from '@shared/pluginUpgrade'
 import type { PluginManagerTab, PluginMarketCategory } from '../stores/ui'
 import { useSettingsStore } from '../stores/settings'
 import { getPluginThemesByPluginId } from '../themes/registry'
+import {
+  getGlobalView,
+  getGlobalViewsByOwner,
+  hasGlobalViewOwnerHistory,
+  openPluginPanel
+} from '../plugins/registries'
+import { getRegistry as getCommandRegistry } from '../composables/useCommandPalette'
 import { toPlainObject } from '../utils'
 import { createPluginInstallQueue, applyInstallFeedback, type PluginInstallState } from '../utils/pluginInstallQueue'
 import Icon from './ui/Icon.vue'
@@ -1293,6 +1338,165 @@ function openHomepage(url?: string) {
   if (url) window.open(url, '_blank', 'noopener')
 }
 
+/* -------------------------------------------------------------------------- */
+/* 插件入口（打开面板 / 设置 / 主页）                                           */
+/*                                                                              */
+/* 统一规则（已安装卡片与市场卡片共用同一套 helper）：                         */
+/*  - 打开：仅当该插件注册了全局视图（getGlobalViewsByOwner 能命中）才显示；    */
+/*    插件未启用时置灰 + 提示「请先启用插件」而不是隐藏。                      */
+/*  - 设置：① globalView.onSettings → 调它；② manifest.settings 声明式入口；   */
+/*    ③ 都没有 → 不显示按钮（绝不显示死按钮）。                                */
+/*  - 主页：manifest.homepage || manifest.repository，缺省反查市场条目。       */
+/* -------------------------------------------------------------------------- */
+
+type PluginSettingsPlan =
+  | { kind: 'callback'; run: () => void; label?: string }
+  | { kind: 'view'; viewId: string; label?: string }
+  | { kind: 'command'; commandId: string; label?: string }
+  | { kind: 'url'; url: string; label?: string }
+
+const HTTP_URL_RE = /^https?:\/\//i
+
+/** 已安装列表里按 id 找插件（市场卡片复用同一套入口 helper 时需要它的 manifest）。 */
+function installedEntryById(pluginId: string): PluginEntry | undefined {
+  return plugins.value.find((p) => p.manifest.id === pluginId)
+}
+
+/** 插件是否已启用（已安装列表优先，回退市场条目的 enabled 回填）。 */
+function isPluginEnabled(pluginId: string): boolean {
+  const installed = installedEntryById(pluginId)
+  if (installed) return installed.enabled
+  const market = marketEntries.value.find((e) => e.id === pluginId)
+  return market?.enabled === true
+}
+
+/**
+ * 该插件是否有可打开的面板（老插件靠 viewId === pluginId 约定也能命中）。
+ *
+ * 插件被禁用后视图已注销，但本会话曾注册过的仍返回 true（按钮置灰而不是消失）。
+ */
+function canOpenPluginPanel(pluginId: string): boolean {
+  return getGlobalViewsByOwner(pluginId).length > 0 || hasGlobalViewOwnerHistory(pluginId)
+}
+
+/** 解析插件的设置入口方案；无可用入口返回 null（按钮不显示）。 */
+function pluginSettingsPlan(manifest: PluginManifest): PluginSettingsPlan | null {
+  // ① 插件自己给了 globalView.onSettings 回调（左栏齿轮同源）
+  const withSettings = getGlobalViewsByOwner(manifest.id).find((v) => typeof v.onSettings === 'function')
+  if (withSettings?.onSettings) {
+    const run = withSettings.onSettings
+    return { kind: 'callback', run: () => run(), label: manifest.settings?.label }
+  }
+
+  // ② 声明式 settings 入口
+  const decl = manifest.settings
+  if (!decl) return null
+  const entry = decl.entry ?? 'view'
+  if (entry === 'url') {
+    const url = decl.url?.trim()
+    if (!url || !HTTP_URL_RE.test(url)) return null
+    return { kind: 'url', url, label: decl.label }
+  }
+  if (entry === 'command') {
+    const commandId = decl.commandId?.trim()
+    if (!commandId) return null
+    // 命令不存在则不显示按钮（避免死按钮）
+    if (!getCommandRegistry().some((c) => c.id === commandId)) return null
+    return { kind: 'command', commandId, label: decl.label }
+  }
+  // entry === 'view'（含非法值降级）：目标视图未注册则不显示
+  const viewId = decl.viewId?.trim() || manifest.panel?.viewId?.trim() || manifest.id
+  if (!getGlobalView(viewId)) return null
+  return { kind: 'view', viewId, label: decl.label }
+}
+
+function pluginSettingsTitle(manifest: PluginManifest): string {
+  return manifest.settings?.label || t('plugins.entry.settings')
+}
+
+/** 执行设置入口：回调 / 命令 / 外部链接 / 打开面板并广播「打开设置」事件。 */
+function openPluginSettings(manifest: PluginManifest): void {
+  const plan = pluginSettingsPlan(manifest)
+  if (!plan) return
+  if (plan.kind === 'callback') {
+    plan.run()
+    return
+  }
+  if (plan.kind === 'url') {
+    openExternalUrl(plan.url)
+    return
+  }
+  if (plan.kind === 'command') {
+    getCommandRegistry()
+      .find((c) => c.id === plan.commandId)
+      ?.run()
+    return
+  }
+  openPluginPanel(manifest.id, plan.viewId)
+  window.dispatchEvent(
+    new CustomEvent('mir-plugin-open-settings', { detail: { pluginId: manifest.id, viewId: plan.viewId } })
+  )
+}
+
+/** 插件主页地址：manifest.homepage || manifest.repository，缺省反查市场条目。 */
+function pluginHomepageUrl(manifest: PluginManifest): string {
+  const direct = manifest.homepage || manifest.repository
+  if (direct && HTTP_URL_RE.test(direct)) return direct
+  const market = marketEntries.value.find((e) => e.id === manifest.id)
+  const fallback = market?.homepage?.trim()
+  return fallback && HTTP_URL_RE.test(fallback) ? fallback : ''
+}
+
+function openExternalUrl(url?: string): void {
+  const clean = url?.trim()
+  if (!clean || !HTTP_URL_RE.test(clean)) return
+  void window.electronAPI.openExternal(clean)
+}
+
+function openPluginHomepage(manifest: PluginManifest): void {
+  openExternalUrl(pluginHomepageUrl(manifest))
+}
+
+/** 打开插件面板（已安装卡片）。 */
+function openPluginEntry(p: PluginEntry): void {
+  if (!p.enabled) return
+  if (!openPluginPanel(p.manifest.id, p.manifest.panel?.viewId)) {
+    showFeedback(false, t('plugins.entry.openFailed', { name: p.manifest.name }))
+  }
+}
+
+/** 市场卡片：按 id 反查已安装 manifest 复用同一套设置入口。 */
+function marketEntrySettingsPlan(entry: PluginMarketEntry): PluginSettingsPlan | null {
+  const manifest = installedEntryById(entry.id)?.manifest
+  return manifest ? pluginSettingsPlan(manifest) : null
+}
+
+function openMarketEntrySettings(entry: PluginMarketEntry): void {
+  const manifest = installedEntryById(entry.id)?.manifest
+  if (manifest) openPluginSettings(manifest)
+}
+
+function openMarketEntryPanel(entry: PluginMarketEntry): void {
+  if (!isPluginEnabled(entry.id)) return
+  const manifest = installedEntryById(entry.id)?.manifest
+  if (!openPluginPanel(entry.id, manifest?.panel?.viewId)) {
+    showFeedback(false, t('plugins.entry.openFailed', { name: entry.name }))
+  }
+}
+
+/** manifest.icon 是否为插件目录内的图片相对路径（否则当图标名 / emoji 交给 <Icon>）。 */
+function isPluginIconPath(icon?: string): boolean {
+  const raw = icon?.trim()
+  if (!raw) return false
+  return /^\.{0,2}\//.test(raw) || /\.(png|jpe?g|svg|webp|gif|ico)$/i.test(raw)
+}
+
+/** 插件目录内图片图标的 mir-plugin:// URL。 */
+function pluginIconUrl(p: PluginEntry): string {
+  const rel = (p.manifest.icon || '').trim().replace(/^\.?\//, '')
+  return `mir-plugin://${p.manifest.id}/${rel}`
+}
+
 async function installFromDir() {
   const dir = await window.electronAPI.openFolder()
   if (!dir) return
@@ -1591,6 +1795,22 @@ onUnmounted(() => {
   line-height: var(--leading-base);
 }
 .pm-card-version { font-weight: 400; font-size: var(--text-xs); color: var(--text-faint); }
+/* manifest.icon：图标名 / emoji 走 <Icon>，目录内图片走 <img>（统一 18px 方框对齐） */
+.pm-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.pm-card-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
 .pm-card-id { font-size: var(--text-xs); color: var(--text-faint); font-family: var(--font-mono); margin-top: 2px; }
 .pm-card-source { font-family: var(--font-sans, inherit); color: var(--text-faint); }
 .pm-card-desc { font-size: var(--text-sm); color: var(--text-secondary); margin-top: 6px; line-height: 1.5; }

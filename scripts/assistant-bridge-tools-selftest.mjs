@@ -859,6 +859,7 @@ globalThis.__MIR_RENDERER_TEST__ = {
   closeTabCalls: [],
   markConsumedCalls: [],
   ptyWriteCalls: [],
+  openPluginPanelCalls: [],
   lastResult: null,
   tabs: [{ id: 'tab-existing', type: 'file', filePath: '/existing.ts' }],
   // close_web_tabs_for_task 直接遍历 tabGroups（跨项目 / 跨分屏组）
@@ -875,6 +876,7 @@ globalThis.__MIR_RENDERER_TEST__ = {
     this.closeTabCalls.length = 0
     this.markConsumedCalls.length = 0
     this.ptyWriteCalls.length = 0
+    this.openPluginPanelCalls.length = 0
     this.tabGroups = {}
     this.lastResult = null
   }
@@ -949,7 +951,8 @@ const stubs = {
   });\`,
   '../stores/ui': 'export const useUIStore = () => ({});',
   '../stores/webPages': 'export const useWebPageStore = () => ({ selectedWebPageId: null });',
-  './viewNavigation': 'export const activateView = (target) => { globalThis.__MIR_RENDERER_TEST__.activateViewCalls.push(target) };'
+  './viewNavigation': 'export const activateView = (target) => { globalThis.__MIR_RENDERER_TEST__.activateViewCalls.push(target) };',
+  '../plugins/registries': 'export const openPluginPanel = (pluginId, viewId) => { globalThis.__MIR_RENDERER_TEST__.openPluginPanelCalls.push({ pluginId, viewId }); return pluginId !== "__missing__"; };'
 }
 await build({
   entryPoints: [${JSON.stringify(rendererEntry)}],
@@ -1000,6 +1003,24 @@ for (const [label, action, defaultParams, focusParams] of [
   await runRendererAction(action, focusParams)
   check(`${label} focus=true 触发 activateView({ kind: 'project', id: 'mir-workspace' })`, rt.activateViewCalls.length === 1 && rt.activateViewCalls[0]?.id === 'mir-workspace', JSON.stringify(rt.activateViewCalls))
 }
+/* 10c. ui_action=open_plugin_view：按 pluginId 打开插件面板（走 registries.openPluginPanel） */
+await runRendererAction('ui_action', { action: 'open_plugin_view', pluginId: 'mir-mail' })
+check(
+  'ui_action open_plugin_view 调 openPluginPanel(pluginId)',
+  rt.openPluginPanelCalls.length === 1 && rt.openPluginPanelCalls[0]?.pluginId === 'mir-mail',
+  JSON.stringify(rt.openPluginPanelCalls)
+)
+check(
+  'ui_action open_plugin_view 返回 opened=plugin-view',
+  rt.lastResult?.ok === true && rt.lastResult?.data?.opened === 'plugin-view' && rt.lastResult?.data?.pluginId === 'mir-mail',
+  JSON.stringify(rt.lastResult)
+)
+await runRendererAction('ui_action', { action: 'open_plugin_view', pluginId: '__missing__' })
+check(
+  'ui_action open_plugin_view 面板未注册时报错（不死循环）',
+  rt.lastResult?.ok === false,
+  JSON.stringify(rt.lastResult)
+)
 console.log('\n================ 11. Mirai 打开网页的唯一通道：mir-workspace 标签页（后台静默窗口池已下线） ================')
 /* 11a. 后台池专属工具 mir_browser_show 已彻底下线（定义、禁止清单、分类审计都不再出现） */
 check('mir_browser_show 已从桥工具清单移除', !declared.includes('mir_browser_show'), JSON.stringify(declared.filter((n) => n.includes('show'))))

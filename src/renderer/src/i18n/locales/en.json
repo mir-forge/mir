@@ -754,6 +754,13 @@
     "uninstallConfirm": "Uninstall \"{name}\"? This deletes the plugin folder.",
     "restartHint": "Changes take effect after restarting the app.",
     "installedNotice": "Installed: {id}. Restart to activate.",
+    "entry": {
+      "open": "Open",
+      "settings": "Settings",
+      "homepage": "Homepage",
+      "enableFirst": "Enable the plugin first",
+      "openFailed": "Cannot open the panel for \"{name}\": no registered panel view found"
+    },
     "installed": {
       "upgradeBadge": "Update available → v{version}",
       "upgradeTo": "Update to v{version}",

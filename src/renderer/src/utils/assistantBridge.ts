@@ -19,6 +19,7 @@ import { useWebPageStore } from '../stores/webPages'
 import { waitForTabNoRegistered } from './tabNoRegistry'
 import { armFirstLoadAttachGate } from './firstLoadAttachGate'
 import { activateView } from './viewNavigation'
+import { openPluginPanel } from '../plugins/registries'
 
 let disposeListener: (() => void) | null = null
 
@@ -471,6 +472,22 @@ async function runAction(req: AssistantCommandRequest): Promise<unknown> {
         if (!cmd) throw new Error('快速打开命令尚未注册')
         cmd.run()
         return { opened: 'quick-open' }
+      }
+      if (action === 'open_plugin_view') {
+        const pluginId = String(p.pluginId || '').trim()
+        if (!pluginId) throw new Error('open_plugin_view 需要 pluginId')
+        // 优先用清单声明的 panel.viewId（取不到就交给 openPluginPanel 按 owner / 同名约定反查）
+        let viewId: string | undefined
+        try {
+          const list = (await window.electronAPI.pluginList()) as Array<{ manifest?: { id?: string; panel?: { viewId?: string } } }>
+          viewId = list.find((it) => it.manifest?.id === pluginId)?.manifest?.panel?.viewId
+        } catch {
+          // 清单读取失败不阻塞：回退 owner / viewId === pluginId 约定
+        }
+        if (!openPluginPanel(pluginId, viewId)) {
+          throw new Error(`插件面板未注册：${pluginId}`)
+        }
+        return { opened: 'plugin-view', pluginId, viewId: viewId || pluginId }
       }
       throw new Error(`未知 ui_action：${action}`)
     }

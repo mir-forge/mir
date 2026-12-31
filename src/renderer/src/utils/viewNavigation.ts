@@ -8,7 +8,8 @@ import {
   getActiveGlobalViewId,
   getGlobalView,
   onGlobalViewRegistered,
-  setActiveGlobalViewId
+  setActiveGlobalViewId,
+  setGlobalViewActivator
 } from '../plugins/registries'
 
 export type ActiveViewRef =
@@ -178,6 +179,10 @@ export function activateView(
   }
   return true
 }
+
+// 让 `openPluginPanel(pluginId)`（registries）复用统一的 activateView 逻辑（持久化 / 收起右栏等）。
+// 用注入而不是直接 import，避开 registries ↔ viewNavigation 的循环依赖。
+setGlobalViewActivator((viewId) => activateView({ kind: 'plugin', id: viewId }))
 
 function applyFallbackView(): void {
   const projectStore = useProjectStore()

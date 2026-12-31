@@ -1,5 +1,5 @@
 import { app, ipcMain, BrowserWindow, protocol, shell, dialog, session } from 'electron'
-import { join, resolve, isAbsolute, dirname, delimiter } from 'path'
+import { join, resolve, isAbsolute, dirname, delimiter, sep } from 'path'
 import { pathToFileURL } from 'url'
 import { createRequire } from 'module'
 import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmSync, writeFileSync, renameSync } from 'fs'
@@ -8,6 +8,7 @@ import { randomBytes } from 'crypto'
 import { promisify } from 'util'
 import { getStore } from './store'
 import { getShellPath, buildAugmentedPathEnv, resolveExecutable } from '../shared/commandPath'
+import { normalizePluginManifestMeta } from '../shared/plugins'
 import { dispatchAssistantTask, ingestExternalEvent } from './assistant/taskCoordinator'
 import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
 import { BUILTIN_HARNESS_AGENT_ID } from '../shared/acp'
@@ -324,7 +325,10 @@ export function discoverPlugins(): PluginRecord[] {
     const manifestPath = join(pluginDir, 'plugin.json')
     if (!existsSync(manifestPath)) continue
     try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+      // 入口元信息清洗：homepage / repository / panel / settings 里非 http 协议等非法值直接丢弃（不抛错）
+      const { homepage: _rawHomepage, repository: _rawRepository, panel: _rawPanel, settings: _rawSettings, ...restManifest } = parsed
+      const manifest: PluginManifest = { ...restManifest, ...normalizePluginManifestMeta(parsed) }
       const pluginState = state[manifest.id]
       records.push({
         manifest,
@@ -1663,7 +1667,12 @@ export function registerPluginProtocol(): void {
 
     // Plugin file serving
     const filePath = decodeURIComponent(url.pathname)
-    const fullPath = join(getPluginsDir(), pluginId, filePath)
+    const pluginRoot = resolve(getPluginsDir(), pluginId)
+    const fullPath = resolve(pluginRoot, `.${filePath.startsWith('/') ? '' : '/'}${filePath}`)
+    // 路径越界防护：`..` 等归一化后必须仍在插件目录内
+    if (fullPath !== pluginRoot && !fullPath.startsWith(pluginRoot + sep)) {
+      return new Response('Forbidden', { status: 403 })
+    }
     try {
       const content = readFileSync(fullPath)
       const ext = filePath.split('.').pop()?.toLowerCase()

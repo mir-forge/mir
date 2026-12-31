@@ -460,19 +460,21 @@ function openRemoteSettings(): void {
 }
 
 const globalViews = computed(() =>
-  getAllGlobalViews().map((v) => {
-    const badgeType = (typeof v.badgeType === 'function' ? v.badgeType() : v.badgeType) || 'default'
-    return {
-      id: v.id,
-      label: typeof v.label === 'function' ? v.label() : v.label,
-      subtitle: v.subtitle ? (typeof v.subtitle === 'function' ? v.subtitle() : v.subtitle) : '',
-      icon: v.icon,
-      badge: v.badge ? (typeof v.badge === 'function' ? v.badge() : v.badge) : '',
-      badgeType,
-      badgeClass: badgeType && badgeType !== 'default' ? `is-${badgeType}` : '',
-      onSettings: v.onSettings
-    }
-  })
+  getAllGlobalViews()
+    .filter((v) => !v.hidden)
+    .map((v) => {
+      const badgeType = (typeof v.badgeType === 'function' ? v.badgeType() : v.badgeType) || 'default'
+      return {
+        id: v.id,
+        label: typeof v.label === 'function' ? v.label() : v.label,
+        subtitle: v.subtitle ? (typeof v.subtitle === 'function' ? v.subtitle() : v.subtitle) : '',
+        icon: v.icon,
+        badge: v.badge ? (typeof v.badge === 'function' ? v.badge() : v.badge) : '',
+        badgeType,
+        badgeClass: badgeType && badgeType !== 'default' ? `is-${badgeType}` : '',
+        onSettings: v.onSettings
+      }
+    })
 )
 
 const activeGlobalViewId = computed(() => getActiveGlobalViewId())

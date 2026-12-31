@@ -754,6 +754,13 @@
     "uninstallConfirm": "卸载「{name}」？将删除插件文件夹。",
     "restartHint": "更改需重启应用后生效。",
     "installedNotice": "已安装：{id}。重启后生效。",
+    "entry": {
+      "open": "打开",
+      "settings": "设置",
+      "homepage": "主页",
+      "enableFirst": "请先启用插件",
+      "openFailed": "无法打开「{name}」的插件面板：未找到已注册的面板视图"
+    },
     "installed": {
       "upgradeBadge": "可升级 → v{version}",
       "upgradeTo": "升级到 v{version}",
