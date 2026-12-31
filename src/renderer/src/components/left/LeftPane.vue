@@ -412,7 +412,7 @@ import { useContextMenu, type MenuItemDef } from '../../composables/useContextMe
 import { openSettings, openPluginManager } from '../../composables/useGlobalActions'
 import {
   areRendererPluginsInitialized,
-  getAllGlobalViews,
+  getVisibleGlobalViews,
   getActiveGlobalViewId
 } from '../../plugins/registries'
 import { activateView } from '../../utils/viewNavigation'
@@ -460,9 +460,7 @@ function openRemoteSettings(): void {
 }
 
 const globalViews = computed(() =>
-  getAllGlobalViews()
-    .filter((v) => !v.hidden)
-    .map((v) => {
+  getVisibleGlobalViews().map((v) => {
       const badgeType = (typeof v.badgeType === 'function' ? v.badgeType() : v.badgeType) || 'default'
       return {
         id: v.id,

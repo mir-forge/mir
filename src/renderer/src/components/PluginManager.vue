@@ -193,14 +193,14 @@
             </div>
             <div class="pm-card-actions">
               <button
-                v-if="canOpenPluginPanel(p.manifest.id)"
+                v-if="canOpenPluginPanel(p.manifest)"
                 class="pm-btn pm-btn-sm"
                 :disabled="!p.enabled"
                 :title="p.enabled ? t('plugins.entry.open') : t('plugins.entry.enableFirst')"
                 @click="openPluginEntry(p)"
               >{{ t('plugins.entry.open') }}</button>
               <button
-                v-if="pluginSettingsPlan(p.manifest)"
+                v-if="hasPluginSettingsEntry(p.manifest)"
                 class="pm-btn pm-btn-sm"
                 :disabled="!p.enabled"
                 :title="p.enabled ? pluginSettingsTitle(p.manifest) : t('plugins.entry.enableFirst')"
@@ -643,6 +643,20 @@
                 {{ entryInstallLabel(entry, 'update') }}
               </button>
               <button
+                v-if="marketEntryCanOpenPanel(entry)"
+                class="pm-btn pm-btn-sm"
+                :disabled="!isPluginEnabled(entry.id)"
+                :title="isPluginEnabled(entry.id) ? t('plugins.entry.open') : t('plugins.entry.enableFirst')"
+                @click="openMarketEntryPanel(entry)"
+              >{{ t('plugins.entry.open') }}</button>
+              <button
+                v-if="marketEntryHasSettings(entry)"
+                class="pm-btn pm-btn-sm"
+                :disabled="!isPluginEnabled(entry.id)"
+                :title="isPluginEnabled(entry.id) ? t('plugins.entry.settings') : t('plugins.entry.enableFirst')"
+                @click="openMarketEntrySettings(entry)"
+              >{{ t('plugins.entry.settings') }}</button>
+              <button
                 v-if="entry.intranetOnly"
                 class="pm-btn pm-btn-sm"
                 @click="openCustomGitForEntry(entry)"
@@ -658,14 +672,14 @@
                 {{ t('plugins.market.manageInstalled') }}
               </button>
               <button
-                v-if="canOpenPluginPanel(entry.id)"
+                v-if="marketEntryCanOpenPanel(entry)"
                 class="pm-btn pm-btn-sm"
                 :disabled="!isPluginEnabled(entry.id)"
                 :title="isPluginEnabled(entry.id) ? t('plugins.entry.open') : t('plugins.entry.enableFirst')"
                 @click="openMarketEntryPanel(entry)"
               >{{ t('plugins.entry.open') }}</button>
               <button
-                v-if="marketEntrySettingsPlan(entry)"
+                v-if="marketEntryHasSettings(entry)"
                 class="pm-btn pm-btn-sm"
                 :disabled="!isPluginEnabled(entry.id)"
                 :title="isPluginEnabled(entry.id) ? t('plugins.entry.settings') : t('plugins.entry.enableFirst')"
@@ -1371,15 +1385,21 @@ function isPluginEnabled(pluginId: string): boolean {
 }
 
 /**
- * 该插件是否有可打开的面板（老插件靠 viewId === pluginId 约定也能命中）。
+ * 该插件是否有可打开的面板（决定「打开」按钮**显不显示**，不决定灰不灰）。
  *
- * 插件被禁用后视图已注销，但本会话曾注册过的仍返回 true（按钮置灰而不是消失）。
+ * 插件被禁用时渲染层视图已注销，光看注册表会漏判（冷启动即禁用 = 从未注册），
+ * 所以还看清单声明：`panel` 声明 / 有渲染入口 `main` 都算「可能有面板」
+ * （真点不开时 openPluginEntry 会给 openFailed 提示，不会变成死按钮）。
  */
-function canOpenPluginPanel(pluginId: string): boolean {
-  return getGlobalViewsByOwner(pluginId).length > 0 || hasGlobalViewOwnerHistory(pluginId)
+function canOpenPluginPanel(manifest: PluginManifest): boolean {
+  const pluginId = manifest.id
+  if (getGlobalViewsByOwner(pluginId).length > 0) return true
+  if (hasGlobalViewOwnerHistory(pluginId)) return true
+  if (manifest.panel != null) return true
+  return Boolean(manifest.main)
 }
 
-/** 解析插件的设置入口方案；无可用入口返回 null（按钮不显示）。 */
+/** 解析插件的设置入口方案（能不能真的跳过去）；当前无法分派时返回 null。 */
 function pluginSettingsPlan(manifest: PluginManifest): PluginSettingsPlan | null {
   // ① 插件自己给了 globalView.onSettings 回调（左栏齿轮同源）
   const withSettings = getGlobalViewsByOwner(manifest.id).find((v) => typeof v.onSettings === 'function')
@@ -1414,10 +1434,33 @@ function pluginSettingsTitle(manifest: PluginManifest): string {
   return manifest.settings?.label || t('plugins.entry.settings')
 }
 
+/**
+ * 该插件是否有设置入口（决定「设置」按钮**显不显示**，不决定灰不灰）。
+ *
+ * 插件被禁用时视图/命令都没注册，`pluginSettingsPlan` 会返回 null，
+ * 所以声明了 `settings` 就显示（含 entry='view'），只是置灰。
+ */
+function hasPluginSettingsEntry(manifest: PluginManifest): boolean {
+  if (pluginSettingsPlan(manifest)) return true
+  const decl = manifest.settings
+  if (!decl) return false
+  const entry = decl.entry ?? 'view'
+  if (entry === 'url') {
+    const url = decl.url?.trim()
+    return Boolean(url && HTTP_URL_RE.test(url))
+  }
+  if (entry === 'command') return Boolean(decl.commandId?.trim())
+  return true
+}
+
 /** 执行设置入口：回调 / 命令 / 外部链接 / 打开面板并广播「打开设置」事件。 */
 function openPluginSettings(manifest: PluginManifest): void {
   const plan = pluginSettingsPlan(manifest)
-  if (!plan) return
+  if (!plan) {
+    // 声明了入口但目标（视图 / 命令）还没注册（插件未加载成功）：给提示而不是默默无反应
+    showFeedback(false, t('plugins.entry.openFailed', { name: manifest.name }))
+    return
+  }
   if (plan.kind === 'callback') {
     plan.run()
     return
@@ -1465,10 +1508,17 @@ function openPluginEntry(p: PluginEntry): void {
   }
 }
 
-/** 市场卡片：按 id 反查已安装 manifest 复用同一套设置入口。 */
-function marketEntrySettingsPlan(entry: PluginMarketEntry): PluginSettingsPlan | null {
+/** 市场卡片：「打开」按钮的显示条件（已安装 manifest 存在时用清单判，否则退回注册表）。 */
+function marketEntryCanOpenPanel(entry: PluginMarketEntry): boolean {
   const manifest = installedEntryById(entry.id)?.manifest
-  return manifest ? pluginSettingsPlan(manifest) : null
+  if (manifest) return canOpenPluginPanel(manifest)
+  return getGlobalViewsByOwner(entry.id).length > 0 || hasGlobalViewOwnerHistory(entry.id)
+}
+
+/** 市场卡片：「设置」按钮的显示条件（按 id 反查已安装 manifest 复用同一套判据）。 */
+function marketEntryHasSettings(entry: PluginMarketEntry): boolean {
+  const manifest = installedEntryById(entry.id)?.manifest
+  return manifest ? hasPluginSettingsEntry(manifest) : false
 }
 
 function openMarketEntrySettings(entry: PluginMarketEntry): void {
@@ -1491,10 +1541,15 @@ function isPluginIconPath(icon?: string): boolean {
   return /^\.{0,2}\//.test(raw) || /\.(png|jpe?g|svg|webp|gif|ico)$/i.test(raw)
 }
 
-/** 插件目录内图片图标的 mir-plugin:// URL。 */
+/** 插件目录内图片图标的 mir-plugin:// URL（id 与相对路径分段 encodeURIComponent）。 */
 function pluginIconUrl(p: PluginEntry): string {
   const rel = (p.manifest.icon || '').trim().replace(/^\.?\//, '')
-  return `mir-plugin://${p.manifest.id}/${rel}`
+  const encoded = rel
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+  return `mir-plugin://${encodeURIComponent(p.manifest.id)}/${encoded}`
 }
 
 async function installFromDir() {

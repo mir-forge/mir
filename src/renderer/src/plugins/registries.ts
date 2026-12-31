@@ -139,6 +139,15 @@ export function getAllGlobalViews(): GlobalViewRegistration[] {
 }
 
 /**
+ * 面向「列表展示 / 角标统计 / 预热」的可见全局视图：过滤掉 `hidden: true` 的视图。
+ *
+ * 注意：视图的**渲染**仍按 `getAllGlobalViews()` 走 —— hidden 视图仍可被 openPluginPanel 打开。
+ */
+export function getVisibleGlobalViews(): GlobalViewRegistration[] {
+  return getAllGlobalViews().filter((v) => !v.hidden)
+}
+
+/**
  * 按插件 id 反查它注册的全局视图。
  *
  * `ownerPluginId` 由 `loader.registerGlobal` 自动写入；同时兼容老插件

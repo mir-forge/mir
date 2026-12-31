@@ -7,14 +7,13 @@
  *      合法 http/https 保留、非法协议（javascript:/file:/ftp:/无协议）丢弃、
  *      settings.entry 非法值降级为 'view'、command 缺 commandId / url 非法时整个 settings 丢弃、
  *      缺字段返回空对象、null/undefined 不抛错。
- *   2. 源码锚定（防回归删改）：
- *      - PluginManager.vue 调用 openPluginPanel / openExternal / getGlobalViewsByOwner；
- *      - registries.ts 导出 getGlobalViewsByOwner / openPluginPanel，且兼容 viewId === pluginId 老约定；
- *      - loader.ts registerGlobal 回填 ownerPluginId；
- *      - 主进程 discoverPlugins 调 normalizePluginManifestMeta，mir-plugin 协议有越界校验；
- *      - pluginMarket.ts normalizeMarketEntry 保留 icon 与 license；
- *      - i18n 新 key 中英齐平；env.d.ts 清单副本同步了新字段。
- *   3. 变异自证：去掉协议校验 / 去掉 entry 降级 / 删掉 openPluginPanel 调用，对应断言必须变红。
+ *   2. resolvePluginProtocolPath（src/main/pluginProtocolPath.ts 纯函数，mir-plugin:// 越界防护）：
+ *      pluginId 白名单（`..` / `.` / 含 `/` `\` / 空格 / 空 一律 403）、
+ *      dirname 断言（插件根必须是 plugins 目录的直接子目录）、
+ *      文件路径 `..` 越界 403、畸形百分号编码返回 400 而不是抛错。
+ *   3. 源码锚定（防回归删改）：PluginManager.vue / registries.ts / loader.ts / 主进程 / 市场解析 / i18n / env.d.ts。
+ *   4. 变异自证：断言函数抽出来对变异源码执行，必须变红（协议校验、entry 降级、
+ *      openPluginPanel 调用、老约定兼容、pluginId 白名单）。
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -51,6 +50,7 @@ function bundleTs(entry, outFile) {
 }
 
 const PLUGINS_TS = join(root, 'src/shared/plugins.ts')
+const PROTOCOL_TS = join(root, 'src/main/pluginProtocolPath.ts')
 
 function pick(obj, path) {
   return path.split('.').reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj)
@@ -64,7 +64,6 @@ function main() {
 
   const base = { id: 'demo', name: 'Demo', version: '1.0.0' }
 
-  // 缺字段 → 空对象；空入参不抛错
   check(
     '1b 无任何入口字段时返回空对象（不抛错）',
     JSON.stringify(normalizePluginManifestMeta(base)) === '{}' &&
@@ -72,7 +71,6 @@ function main() {
       JSON.stringify(normalizePluginManifestMeta(undefined)) === '{}'
   )
 
-  // 合法 http/https 保留（含 trim）
   const ok = normalizePluginManifestMeta({
     ...base,
     homepage: '  https://example.com/demo  ',
@@ -84,7 +82,6 @@ function main() {
     JSON.stringify(ok)
   )
 
-  // 非法协议一律丢弃
   const badUrls = [
     'javascript:alert(1)',
     'file:///etc/passwd',
@@ -110,7 +107,6 @@ function main() {
     )
   )
 
-  // panel
   check(
     '1f panel 合法时保留 viewId / label，空 panel 丢弃',
     JSON.stringify(normalizePluginManifestMeta({ ...base, panel: { viewId: 'v', label: 'L' } })) ===
@@ -118,7 +114,6 @@ function main() {
       JSON.stringify(normalizePluginManifestMeta({ ...base, panel: {} })) === '{}'
   )
 
-  // settings.entry
   const settingsView = normalizePluginManifestMeta({
     ...base,
     settings: { entry: 'view', viewId: 'demo-settings', label: '设置' }
@@ -139,8 +134,8 @@ function main() {
   )
   check(
     '1i settings.entry=command 需 commandId；缺失时整个 settings 丢弃',
-    normalizePluginManifestMeta({ ...base, settings: { entry: 'command', commandId: 'demo.settings' } }).settings?.commandId ===
-      'demo.settings' &&
+    normalizePluginManifestMeta({ ...base, settings: { entry: 'command', commandId: 'demo.settings' } }).settings
+      ?.commandId === 'demo.settings' &&
       normalizePluginManifestMeta({ ...base, settings: { entry: 'command' } }).settings === undefined &&
       normalizePluginManifestMeta({ ...base, settings: { entry: 'command', commandId: '   ' } }).settings === undefined
   )
@@ -165,13 +160,83 @@ function main() {
   )
   check(
     '1l 其它清单字段不受影响（清洗只作用于入口元信息）',
+    Object.keys(normalizePluginManifestMeta({ ...base, name: 'X', main: 'index.js' })).length === 0
+  )
+
+  // ---------- 2. mir-plugin:// 越界防护（D1） ----------
+  const proto = bundleTs(PROTOCOL_TS, join(work, 'pluginProtocolPath.cjs'))
+  const { resolvePluginProtocolPath, isSafePluginId } = proto
+  check(
+    '2a 导出了 resolvePluginProtocolPath / isSafePluginId',
+    typeof resolvePluginProtocolPath === 'function' && typeof isSafePluginId === 'function'
+  )
+
+  const pluginsDir = '/tmp/mir-entry-selftest/userData/plugins'
+
+  // pluginId = '..'（new URL('mir-plugin://../x').hostname === '..'）必须被明确拒绝
+  const dotdot = resolvePluginProtocolPath(pluginsDir, '..', '/mir-state.json')
+  check(
+    "2b pluginId='..' 被拒绝（403），不会解析到 <userData> 根目录",
+    dotdot.ok === false && dotdot.status === 403,
+    JSON.stringify(dotdot)
+  )
+  check(
+    "2c pluginId='.' / 含 '/' / 含 '\\\\' / 含空格 / 空串 全部被拒绝",
+    ['.', 'a/b', 'a\\b', 'a b', '', '..', '../..', 'a/../b'].every((id) => {
+      const r = resolvePluginProtocolPath(pluginsDir, id, '/plugin.json')
+      return r.ok === false && r.status === 403 && isSafePluginId(id) === false
+    })
+  )
+  check(
+    '2d 合法 pluginId 放行（字母数字开头 + . _ -）',
+    ['mir-mail', 'mir-games', 'a.b_c-1'].every((id) => isSafePluginId(id) === true) &&
+      resolvePluginProtocolPath(pluginsDir, 'mir-mail', '/dist/index.js').ok === true
+  )
+
+  // dirname 断言：插件根必须是 plugins 目录的直接子目录
+  const protoSrc = readFileSync(PROTOCOL_TS, 'utf8')
+  check(
+    '2e dirname 断言存在（纵深防御，防白名单被绕过）',
+    /dirname\(pluginRoot\) !== pluginsRoot/.test(protoSrc) &&
+      /pluginRoot === pluginsRoot/.test(protoSrc)
+  )
+
+  const inside = resolvePluginProtocolPath(pluginsDir, 'mir-mail', '/dist/index.js')
+  check(
+    '2f 合法路径解析到插件目录内',
+    inside.ok === true &&
+      inside.fullPath === join(pluginsDir, 'mir-mail', 'dist', 'index.js') &&
+      inside.pluginRoot === join(pluginsDir, 'mir-mail'),
+    JSON.stringify(inside)
+  )
+  check(
+    '2g 文件路径 `..` 越界（/../../mir-state.json）被拒绝 403',
     (() => {
-      const meta = normalizePluginManifestMeta({ ...base, name: 'X', main: 'index.js' })
-      return Object.keys(meta).length === 0
+      const r = resolvePluginProtocolPath(pluginsDir, 'mir-mail', '/../../mir-state.json')
+      return r.ok === false && r.status === 403
+    })(),
+    JSON.stringify(resolvePluginProtocolPath(pluginsDir, 'mir-mail', '/../../mir-state.json'))
+  )
+  check(
+    '2h 百分号编码的越界（/%2e%2e/%2e%2e/x）同样被拒绝 403',
+    (() => {
+      const r = resolvePluginProtocolPath(pluginsDir, 'mir-mail', '/%2e%2e/%2e%2e/x')
+      return r.ok === false && r.status === 403
+    })()
+  )
+  check(
+    '2i 畸形百分号编码不抛错（%E0%A4%A → 400）',
+    (() => {
+      try {
+        const r = resolvePluginProtocolPath(pluginsDir, 'mir-mail', '/%E0%A4%A')
+        return r.ok === false && r.status === 400
+      } catch {
+        return false
+      }
     })()
   )
 
-  // ---------- 2. 源码锚定 ----------
+  // ---------- 3. 源码锚定 ----------
   const vueSrc = readFileSync(join(root, 'src/renderer/src/components/PluginManager.vue'), 'utf8')
   const registriesSrc = readFileSync(join(root, 'src/renderer/src/plugins/registries.ts'), 'utf8')
   const loaderSrc = readFileSync(join(root, 'src/renderer/src/plugins/loader.ts'), 'utf8')
@@ -179,35 +244,57 @@ function main() {
   const marketSrc = readFileSync(join(root, 'src/main/pluginMarket.ts'), 'utf8')
   const envSrc = readFileSync(join(root, 'src/renderer/env.d.ts'), 'utf8')
 
+  // 抽成断言函数：变异自证时对「变异后的源码」跑同一个函数，必须变红（不是自证式文本比较）
+  const anchors = {
+    vueUsesPanelEntry: (src) => /openPluginPanel\(/.test(src) && /getGlobalViewsByOwner\(/.test(src),
+    legacyOwnerCompat: (src) => /v\.ownerPluginId === pluginId \|\| v\.id === pluginId/.test(src),
+    protoUsesIdWhitelist: (src) => /PLUGIN_ID_RE\.test\(pluginId\)/.test(src) && /pluginId === '\.\.'/.test(src),
+    mainUsesProtocolGuard: (src) =>
+      /resolvePluginProtocolPath\(getPluginsDir\(\), pluginId, url\.pathname\)/.test(src) &&
+      !/decodeURIComponent\(url\.pathname\)/.test(src),
+    settingsVisibilityUsesManifest: (src) =>
+      /function hasPluginSettingsEntry\(manifest: PluginManifest\)/.test(src) &&
+      /v-if="hasPluginSettingsEntry\(p\.manifest\)"/.test(src),
+    openVisibilityUsesManifest: (src) =>
+      /function canOpenPluginPanel\(manifest: PluginManifest\)/.test(src) && /Boolean\(manifest\.main\)/.test(src)
+  }
+
   check(
-    '2a PluginManager.vue 从 registries 引入 getGlobalViewsByOwner / openPluginPanel / getGlobalView',
+    '3a PluginManager.vue 从 registries 引入 getGlobalViewsByOwner / openPluginPanel / getGlobalView',
     /import \{[^}]*getGlobalViewsByOwner[^}]*\} from '\.\.\/plugins\/registries'/.test(vueSrc) &&
       /import \{[^}]*openPluginPanel[^}]*\} from '\.\.\/plugins\/registries'/.test(vueSrc) &&
       /import \{[^}]*getGlobalView[^,}][^}]*\} from '\.\.\/plugins\/registries'/.test(vueSrc)
   )
+  check('3b PluginManager.vue 实际调用了 openPluginPanel / getGlobalViewsByOwner', anchors.vueUsesPanelEntry(vueSrc))
   check(
-    '2b PluginManager.vue 实际调用了 openPluginPanel / getGlobalViewsByOwner',
-    /openPluginPanel\(/.test(vueSrc) && /getGlobalViewsByOwner\(/.test(vueSrc)
-  )
-  check(
-    '2c PluginManager.vue 通过 window.electronAPI.openExternal 打开外部链接',
+    '3c PluginManager.vue 通过 window.electronAPI.openExternal 打开外部链接',
     /window\.electronAPI\.openExternal\(/.test(vueSrc)
   )
   check(
-    '2d 已安装卡片有「打开 / 设置 / 主页」按钮（按可用性 v-if，不显示死按钮）',
-    /v-if="canOpenPluginPanel\(p\.manifest\.id\)"/.test(vueSrc) &&
-      /v-if="pluginSettingsPlan\(p\.manifest\)"/.test(vueSrc) &&
+    '3d 已安装卡片有「打开 / 设置 / 主页」按钮（按可用性 v-if，不显示死按钮）',
+    /v-if="canOpenPluginPanel\(p\.manifest\)"/.test(vueSrc) &&
+      /v-if="hasPluginSettingsEntry\(p\.manifest\)"/.test(vueSrc) &&
       /v-if="pluginHomepageUrl\(p\.manifest\)"/.test(vueSrc) &&
       /@click="openPluginEntry\(p\)"/.test(vueSrc) &&
       /@click="openPluginSettings\(p\.manifest\)"/.test(vueSrc) &&
       /@click="openPluginHomepage\(p\.manifest\)"/.test(vueSrc)
   )
   check(
-    '2e 插件被禁用时按钮置灰 + 「请先启用插件」提示（不是隐藏）',
+    '3e 插件被禁用时按钮置灰 + 「请先启用插件」提示（不是隐藏）',
     vueSrc.includes(':disabled="!p.enabled"') && vueSrc.includes("t('plugins.entry.enableFirst')")
   )
   check(
-    '2f 设置入口：onSettings 回调优先，其次 settings.entry 分派（view/command/url），都没有则不显示',
+    '3f D2「打开」判据含清单声明（panel / main），冷启动即禁用也能置灰显示',
+    anchors.openVisibilityUsesManifest(vueSrc) &&
+      /if \(manifest\.panel != null\) return true/.test(vueSrc) &&
+      /hasGlobalViewOwnerHistory\(pluginId\)/.test(vueSrc)
+  )
+  check(
+    '3g D2「设置」判据含清单声明（settings 存在即显示，含 entry=view），禁用时置灰',
+    anchors.settingsVisibilityUsesManifest(vueSrc) && /const decl = manifest\.settings/.test(vueSrc)
+  )
+  check(
+    '3h 设置入口：onSettings 回调优先，其次 settings.entry 分派（view/command/url）',
     /function pluginSettingsPlan\(manifest: PluginManifest\)/.test(vueSrc) &&
       /withSettings\?\.onSettings/.test(vueSrc) &&
       /if \(entry === 'url'\)/.test(vueSrc) &&
@@ -216,65 +303,82 @@ function main() {
       vueSrc.includes("new CustomEvent('mir-plugin-open-settings'")
   )
   check(
-    '2g 主页兜底：manifest.homepage || manifest.repository，再反查市场条目 homepage',
+    '3i 主页兜底：manifest.homepage || manifest.repository，再反查市场条目 homepage',
     /manifest\.homepage \|\| manifest\.repository/.test(vueSrc) && /marketEntries\.value\.find\(/.test(vueSrc)
   )
   check(
-    '2h 市场卡片复用同一套 helper（去管理旁边有打开 / 设置）',
+    '3j 市场卡片复用同一套 helper（去管理旁 + D5 升级分支都有打开 / 设置）',
     /@click="openMarketEntryPanel\(entry\)"/.test(vueSrc) &&
       /@click="openMarketEntrySettings\(entry\)"/.test(vueSrc) &&
-      /v-if="canOpenPluginPanel\(entry\.id\)"/.test(vueSrc) &&
-      /v-if="marketEntrySettingsPlan\(entry\)"/.test(vueSrc)
+      (vueSrc.match(/v-if="marketEntryCanOpenPanel\(entry\)"/g) || []).length === 2 &&
+      (vueSrc.match(/v-if="marketEntryHasSettings\(entry\)"/g) || []).length === 2
   )
   check(
-    '2i 已安装卡片渲染 manifest.icon（图标名/emoji 走 Icon，相对路径走 img）',
+    '3k 已安装卡片渲染 manifest.icon（图标名/emoji 走 Icon，相对路径走 img）',
     /p\.manifest\.icon/.test(vueSrc) && /isPluginIconPath\(p\.manifest\.icon\)/.test(vueSrc)
+  )
+  check(
+    '3l D8 pluginIconUrl 对 id 与相对路径分段 encodeURIComponent',
+    /encodeURIComponent\(p\.manifest\.id\)/.test(vueSrc) &&
+      /\.map\(\(seg\) => encodeURIComponent\(seg\)\)/.test(vueSrc)
   )
 
   check(
-    '2j registries.ts 导出 getGlobalViewsByOwner / openPluginPanel',
+    '3m registries.ts 导出 getGlobalViewsByOwner / openPluginPanel / getVisibleGlobalViews',
     /export function getGlobalViewsByOwner\(pluginId: string\): GlobalViewRegistration\[\]/.test(registriesSrc) &&
-      /export function openPluginPanel\(pluginId: string, viewId\?: string\): boolean/.test(registriesSrc)
+      /export function openPluginPanel\(pluginId: string, viewId\?: string\): boolean/.test(registriesSrc) &&
+      /export function getVisibleGlobalViews\(\): GlobalViewRegistration\[\]/.test(registriesSrc)
   )
+  check('3n getGlobalViewsByOwner 兼容老插件 viewId === pluginId 约定', anchors.legacyOwnerCompat(registriesSrc))
   check(
-    '2k getGlobalViewsByOwner 兼容老插件 viewId === pluginId 约定',
-    /v\.ownerPluginId === pluginId \|\| v\.id === pluginId/.test(registriesSrc)
-  )
-  check(
-    '2k2 插件被禁用（视图已注销）时仍能识别曾有面板（按钮置灰而不是消失）',
+    '3o 插件被禁用（视图已注销）时仍能识别曾有面板（按钮置灰而不是消失）',
     /export function hasGlobalViewOwnerHistory\(pluginId: string\): boolean/.test(registriesSrc) &&
       /_globalViewOwnerHistory\.add\(reg\.ownerPluginId\)/.test(registriesSrc) &&
       /hasGlobalViewOwnerHistory\(pluginId\)/.test(vueSrc)
   )
   check(
-    '2l GlobalViewRegistration 有 ownerPluginId / hidden 字段',
+    '3p GlobalViewRegistration 有 ownerPluginId / hidden 字段',
     /ownerPluginId\?: string/.test(registriesSrc) && /hidden\?: boolean/.test(registriesSrc)
   )
   check(
-    '2m loader.ts registerGlobal 回填 ownerPluginId: pluginId',
+    '3q loader.ts registerGlobal 回填 ownerPluginId: pluginId',
     /registerGlobalView\(\{ \.\.\.reg, icon: reg\.icon \|\| pluginIcon \|\| 'plugin', ownerPluginId: pluginId \}\)/.test(
       loaderSrc
     )
   )
+  check(
+    '3r D3 hidden 视图在左栏 / dock 角标 / 启动页下拉 / 预热挂载四处统一过滤',
+    ['src/renderer/src/components/left/LeftPane.vue', 'src/renderer/src/App.vue', 'src/renderer/src/components/settings/pages/GeneralPage.vue', 'src/renderer/src/components/center/CenterPane.vue'].every(
+      (rel) => {
+        const src = readFileSync(join(root, rel), 'utf8')
+        return /getVisibleGlobalViews\(/.test(src) && !/getAllGlobalViews\(\)\.map|getAllGlobalViews\(\)\.filter|calcGlobalViewsDockBadge\(getAllGlobalViews\(\)\)/.test(src)
+      }
+    )
+  )
 
   check(
-    '2n 主进程 discoverPlugins 调用 normalizePluginManifestMeta 清洗元信息',
+    '3s 主进程 discoverPlugins 调用 normalizePluginManifestMeta 清洗元信息',
     /import \{ normalizePluginManifestMeta \} from '\.\.\/shared\/plugins'/.test(mainPluginsSrc) &&
       /\.\.\.normalizePluginManifestMeta\(parsed\)/.test(mainPluginsSrc)
   )
   check(
-    '2o mir-plugin 协议服务有 `..` 越界校验（403）',
-    /const pluginRoot = resolve\(getPluginsDir\(\), pluginId\)/.test(mainPluginsSrc) &&
-      /!fullPath\.startsWith\(pluginRoot \+ sep\)/.test(mainPluginsSrc) &&
-      /new Response\('Forbidden', \{ status: 403 \}\)/.test(mainPluginsSrc)
+    '3t D1 mir-plugin 协议服务改走 resolvePluginProtocolPath（不再内联 decodeURIComponent）',
+    anchors.mainUsesProtocolGuard(mainPluginsSrc) &&
+      /import \{ resolvePluginProtocolPath \} from '\.\/pluginProtocolPath'/.test(mainPluginsSrc)
   )
   check(
-    '2p normalizeMarketEntry 保留 icon 与 license',
+    '3u D1 pluginProtocolPath 有 pluginId 白名单 + 显式拒绝 .. / 分隔符',
+    anchors.protoUsesIdWhitelist(protoSrc) &&
+      /pluginId === '\.' \|\| pluginId === '\.\.'/.test(protoSrc) &&
+      /pluginId\.includes\('\/'\) \|\| pluginId\.includes\('\\\\'\)/.test(protoSrc)
+  )
+  check(
+    '3v normalizeMarketEntry 保留 icon 与 license',
     /\.\.\.\(str\(raw\.icon\) \? \{ icon: str\(raw\.icon\) \} : \{\}\)/.test(marketSrc) &&
       /\.\.\.\(str\(raw\.license\) \? \{ license: str\(raw\.license\) \} : \{\}\)/.test(marketSrc)
   )
   check(
-    '2q env.d.ts 的 PluginManifest 副本已同步 icon / homepage / repository / panel / settings',
+    '3w env.d.ts 的 PluginManifest 副本已同步 icon / homepage / repository / panel / settings',
     /icon\?: string/.test(envSrc) &&
       /homepage\?: string/.test(envSrc) &&
       /repository\?: string/.test(envSrc) &&
@@ -282,69 +386,112 @@ function main() {
       /settings\?: import\('@shared\/plugins'\)\.PluginSettingsDeclaration/.test(envSrc)
   )
 
-  // i18n 齐平
   const zh = JSON.parse(readFileSync(join(root, 'src/renderer/src/i18n/locales/zh-CN.json'), 'utf8'))
   const en = JSON.parse(readFileSync(join(root, 'src/renderer/src/i18n/locales/en.json'), 'utf8'))
-  const entryKeys = ['plugins.entry.open', 'plugins.entry.settings', 'plugins.entry.homepage', 'plugins.entry.enableFirst', 'plugins.entry.openFailed']
+  const entryKeys = [
+    'plugins.entry.open',
+    'plugins.entry.settings',
+    'plugins.entry.homepage',
+    'plugins.entry.enableFirst',
+    'plugins.entry.openFailed'
+  ]
   check(
-    '2r i18n 插件入口文案中英齐平',
+    '3x i18n 插件入口文案中英齐平',
     entryKeys.every((k) => typeof pick(zh, k) === 'string' && typeof pick(en, k) === 'string'),
     JSON.stringify(entryKeys.map((k) => [pick(zh, k), pick(en, k)]))
   )
   check(
-    '2s 模板里用到的 t(\'plugins.entry.*\') key 全部存在于两种语言',
+    "3y 模板里用到的 t('plugins.entry.*') key 全部存在于两种语言",
     (() => {
       const used = new Set()
       for (const m of vueSrc.matchAll(/t\('(plugins\.entry\.[A-Za-z]+)'/g)) used.add(m[1])
-      return used.size >= 4 && Array.from(used).every((k) => typeof pick(zh, k) === 'string' && typeof pick(en, k) === 'string')
+      return (
+        used.size >= 4 && Array.from(used).every((k) => typeof pick(zh, k) === 'string' && typeof pick(en, k) === 'string')
+      )
     })()
   )
 
-  // ---------- 3. 变异自证 ----------
+  // ---------- 4. 变异自证（行为验证：对变异源码跑同一个断言 / 同一个模块） ----------
   const pluginsTsSrc = readFileSync(PLUGINS_TS, 'utf8')
   {
-    // 3a 去掉协议校验：javascript: 会被误当成合法地址
+    // 4a 去掉协议校验：javascript: 会被误当成合法地址
     const mutA = pluginsTsSrc.replace("if (!url || !HTTP_URL_RE.test(url)) return undefined", 'if (!url) return undefined')
-    check('3a-0 变异 1 生效（去掉 http(s) 协议校验）', mutA !== pluginsTsSrc)
+    check('4a-0 变异 1 生效（去掉 http(s) 协议校验）', mutA !== pluginsTsSrc)
     const mutAFile = join(work, 'plugins-mut-url.ts')
     writeFileSync(mutAFile, mutA)
     const mutModA = bundleTs(mutAFile, join(work, 'plugins-mut-url.cjs'))
     check(
-      '3a 变异后 javascript: 被保留（证明 1d 断言有效）',
+      '4a 变异后 javascript: 被保留（证明 1d 断言有效）',
       mutModA.normalizePluginManifestMeta({ ...base, homepage: 'javascript:alert(1)' }).homepage === 'javascript:alert(1)'
     )
 
-    // 3b 去掉 settings.entry 降级：非法 entry 原样透出
+    // 4b 去掉 settings.entry 降级：非法 entry 原样透出
     const mutB = pluginsTsSrc.replace(
       "const entry: PluginSettingsEntry =\n      rawEntry === 'view' || rawEntry === 'command' || rawEntry === 'url' ? rawEntry : 'view'",
       'const entry = rawEntry as PluginSettingsEntry'
     )
-    check('3b-0 变异 2 生效（去掉 settings.entry 降级）', mutB !== pluginsTsSrc)
+    check('4b-0 变异 2 生效（去掉 settings.entry 降级）', mutB !== pluginsTsSrc)
     const mutBFile = join(work, 'plugins-mut-entry.ts')
     writeFileSync(mutBFile, mutB)
     const mutModB = bundleTs(mutBFile, join(work, 'plugins-mut-entry.cjs'))
     const mutEntry = mutModB.normalizePluginManifestMeta({ ...base, settings: { entry: 'bogus', viewId: 'v1' } }).settings
     check(
-      '3b 变异后非法 entry 不再降级为 view（证明 1h 断言有效）',
+      '4b 变异后非法 entry 不再降级为 view（证明 1h 断言有效）',
       mutEntry !== undefined && mutEntry.entry !== 'view',
       JSON.stringify(mutEntry)
     )
 
-    // 3c 去掉 PluginManager 里的 openPluginPanel 调用：2b 锚定必须变红
-    const mutVue = vueSrc.replace(/openPluginPanel\(/g, 'openPanelRemoved(')
-    check('3c-0 变异 3 生效（删掉 openPluginPanel 调用）', mutVue !== vueSrc)
+    // 4c 去掉 pluginId 白名单（改回「只要非空就放行」）：pluginId='..' 会被放行到 <userData>
+    const mutC = protoSrc
+      .replace("if (pluginId === '.' || pluginId === '..') return false", '// [mutated] dot-dot reject removed')
+      .replace("if (pluginId.includes('/') || pluginId.includes('\\\\')) return false", '// [mutated] separator reject removed')
+      .replace('return PLUGIN_ID_RE.test(pluginId)', 'return Boolean(pluginId)')
+    check('4c-0 变异 3 生效（去掉 pluginId 白名单与 .. 拒绝）', mutC !== protoSrc)
+    const mutCFile = join(work, 'pluginProtocolPath-mut.ts')
+    writeFileSync(mutCFile, mutC)
+    const mutModC = bundleTs(mutCFile, join(work, 'pluginProtocolPath-mut.cjs'))
+    const mutDotDot = mutModC.resolvePluginProtocolPath(pluginsDir, '..', '/mir-state.json')
+    // 变异后 isSafePluginId 放行 '..' → dirname 断言仍然拦住（这正是纵深防御），但白名单断言已变红
     check(
-      '3c 变异后 openPluginPanel 锚定断言失效（证明 2b 断言有效）',
-      !/openPluginPanel\(/.test(mutVue)
+      "4c 变异后 pluginId='..' 通过白名单（证明 2b/2c 白名单断言有效）",
+      mutModC.isSafePluginId('..') === true && mutDotDot.ok === false && mutDotDot.status === 403,
+      JSON.stringify({ safe: mutModC.isSafePluginId('..'), res: mutDotDot })
+    )
+    // 再去掉 dirname 断言：'..' 就真的能读到 <userData> 根目录了
+    const mutD = mutC.replace("if (pluginRoot === pluginsRoot || dirname(pluginRoot) !== pluginsRoot) {", 'if (false) {')
+    check('4d-0 变异 4 生效（去掉 dirname 断言）', mutD !== mutC)
+    const mutDFile = join(work, 'pluginProtocolPath-mut2.ts')
+    writeFileSync(mutDFile, mutD)
+    const mutModD = bundleTs(mutDFile, join(work, 'pluginProtocolPath-mut2.cjs'))
+    const escaped = mutModD.resolvePluginProtocolPath(pluginsDir, '..', '/mir-state.json')
+    check(
+      "4d 两层防线都拆掉后 pluginId='..' 逃到 <userData> 根（证明 dirname 断言是必要纵深）",
+      escaped.ok === true && escaped.fullPath === join(pluginsDir, '..', 'mir-state.json'),
+      JSON.stringify(escaped)
     )
 
-    // 3d 去掉 registries 的老约定兼容：viewId === pluginId 的插件将无法反查
+    // 4e 去掉 PluginManager 里的 openPluginPanel 调用：3b 断言函数必须变红
+    const mutVue = vueSrc.replace(/openPluginPanel\(/g, 'openPanelRemoved(')
+    check('4e-0 变异 5 生效（删掉 openPluginPanel 调用）', mutVue !== vueSrc)
+    check('4e 变异后 3b 断言变红（证明 3b 断言有效）', anchors.vueUsesPanelEntry(mutVue) === false)
+
+    // 4f 去掉 registries 的老约定兼容：3n 断言函数必须变红
     const mutReg = registriesSrc.replace('v.ownerPluginId === pluginId || v.id === pluginId', 'v.ownerPluginId === pluginId')
-    check('3d-0 变异 4 生效（去掉 viewId === pluginId 兼容）', mutReg !== registriesSrc)
-    check(
-      '3d 变异后 2k 锚定断言失效（证明 2k 断言有效）',
-      !/v\.ownerPluginId === pluginId \|\| v\.id === pluginId/.test(mutReg)
+    check('4f-0 变异 6 生效（去掉 viewId === pluginId 兼容）', mutReg !== registriesSrc)
+    check('4f 变异后 3n 断言变红（证明 3n 断言有效）', anchors.legacyOwnerCompat(mutReg) === false)
+
+    // 4g 把 D2 判据改回只看注册表：3f 断言函数必须变红
+    const mutVis = vueSrc.replace('return Boolean(manifest.main)', 'return false')
+    check('4g-0 变异 7 生效（去掉 manifest.main 判据）', mutVis !== vueSrc)
+    check('4g 变异后 3f 断言变红（证明 3f 断言有效）', anchors.openVisibilityUsesManifest(mutVis) === false)
+
+    // 4h 把主进程改回内联 decodeURIComponent：3t 断言函数必须变红
+    const mutMain = mainPluginsSrc.replace(
+      /const resolved = resolvePluginProtocolPath\(getPluginsDir\(\), pluginId, url\.pathname\)/,
+      'const resolved = { ok: true, filePath: decodeURIComponent(url.pathname), fullPath: url.pathname }'
     )
+    check('4h-0 变异 8 生效（主进程改回内联 decodeURIComponent）', mutMain !== mainPluginsSrc)
+    check('4h 变异后 3t 断言变红（证明 3t 断言有效）', anchors.mainUsesProtocolGuard(mutMain) === false)
   }
 
   rmSync(work, { recursive: true, force: true })
