@@ -1,18 +1,18 @@
 <template>
   <div
     class="shell-backdrop"
-    :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen }"
+    :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen, 'is-workspace': workspaceSurface }"
     @click.self="onBackdropClick"
   >
     <div
       class="shell-panel"
-      :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen }"
-      role="dialog"
-      aria-modal="true"
+      :class="{ 'is-live': livePreview, 'is-fullscreen': fullscreen, 'is-workspace': workspaceSurface }"
+      :role="workspaceSurface ? undefined : 'dialog'"
+      :aria-modal="workspaceSurface ? undefined : 'true'"
       :aria-label="t('common.settings')"
     >
-      <!-- Top bar -->
-      <header class="shell-topbar">
+      <!-- Top bar（workspace 模式隐藏：不是模态窗了，返回 / 实时预览 挪到目录栏顶部） -->
+      <header v-if="!workspaceSurface" class="shell-topbar">
         <div class="shell-topbar-left">
           <span class="shell-logo"><Icon name="sliders" :size="14" /></span>
           <span class="shell-title">{{ t('common.settings') }}</span>
@@ -55,7 +55,30 @@
 
       <div class="shell-body">
         <!-- Left navigation -->
-        <aside v-if="!livePreview" class="shell-nav">
+        <aside v-if="!livePreview" class="shell-nav" :class="{ 'is-workspace': workspaceSurface }">
+          <!-- workspace 模式：目录栏顶部一行「← 返回」+ 实时预览 eye（topbar 已隐藏） -->
+          <div v-if="workspaceSurface" class="shell-nav-top">
+            <button
+              type="button"
+              class="shell-back-btn"
+              :title="t('settingsV2.nav.back')"
+              @click="close"
+            >
+              <Icon name="chevron-left" :size="14" />
+              <span>{{ t('settingsV2.nav.back') }}</span>
+            </button>
+            <button
+              type="button"
+              class="shell-icon-btn"
+              :class="{ active: livePreview }"
+              :title="t('settingsV2.livePreview.toggle')"
+              :aria-label="t('settingsV2.livePreview.toggle')"
+              @click="toggleLivePreview"
+            >
+              <Icon name="eye" :size="14" />
+            </button>
+          </div>
+
           <div class="shell-search">
             <Icon name="search" :size="13" class="shell-search-icon" />
             <input
@@ -279,6 +302,11 @@ import { moduleForRoute, type SettingsModuleEntry } from './modules'
 
 const emit = defineEmits<{ close: [] }>()
 
+/**
+ * 'overlay'（默认）= 全屏模态浮层；'workspace' = 占用中间主区（App.vue 把它挂在 .center-pane 里）。
+ */
+const props = withDefaults(defineProps<{ mode?: 'overlay' | 'workspace' }>(), { mode: 'overlay' })
+
 const { t } = useI18n()
 const uiStore = useUIStore()
 const settingsStore = useSettingsStore()
@@ -287,6 +315,13 @@ const remoteStore = useRemoteStore()
 
 const route = computed<SettingsRoute>(() => uiStore.settingsRoute)
 const livePreview = computed(() => uiStore.settingsLivePreview)
+const workspace = computed(() => props.mode === 'workspace')
+/**
+ * 真正「占用中间主区」的形态：workspace 且未开实时预览。
+ * live preview 下设置退化成右侧 440px 浮栏（旧的 .is-live 行为），中心区不被替换，
+ * 所以那时不套 workspace 表面样式（topbar / 关闭 / 圆角阴影全部回到浮栏形态）。
+ */
+const workspaceSurface = computed(() => workspace.value && !livePreview.value)
 const settings = computed(() => settingsStore.settings)
 
 const fullscreen = ref(false)
@@ -429,7 +464,8 @@ function toggleLivePreview() {
 }
 
 function onBackdropClick() {
-  if (livePreview.value) return
+  // workspace 模式下点空白不关设置（它已经铺满中间区，不是遮罩）
+  if (livePreview.value || workspaceSurface.value) return
   close()
 }
 
@@ -577,6 +613,68 @@ onBeforeUnmount(() => {
   width: 440px;
   height: auto;
   border-radius: var(--radius-lg);
+}
+
+/* ── workspace 模式（占用中间主区）─────────────────────────────────────
+   App.vue 把本组件挂在 .center-pane 里（absolute inset:0），所以这里不再是
+   全屏模态遮罩，而是铺满中间区的一块普通表面：无 backdrop-filter、无半透明、
+   无圆角阴影。注意 workspaceSurface 与 livePreview 互斥，.is-live 规则不会被盖掉。
+
+   z-index 必须是 20：.center-pane-inner / .center-pane / .main-layout / .app 都没有
+   建立层叠上下文，所以这是根层叠上下文里直接比 z-index。CenterPane 内部的活动层
+   （.project-pane-layer.project-pane-active / .browser-panel-host / .standalone-browser-slot）
+   是 3、.splitter 是 10，低于它们设置会被对话区 / 浏览器层完全盖住（P1 回归）。
+   必须高于 CenterPane 内 .splitter 的 10，否则被覆盖；门禁 settings-workspace:selftest
+   会动态解析 CenterPane.vue 里的最大 z-index 并断言本值大于它。 */
+.shell-backdrop.is-workspace {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: var(--bg-primary);
+  backdrop-filter: none;
+  animation: none;
+}
+
+.shell-panel.is-workspace {
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-primary);
+  animation: none;
+  transition: none;
+}
+
+.shell-nav.is-workspace {
+  width: 208px;
+}
+
+/* 目录栏顶部：← 返回 + 实时预览 eye（workspace 模式下 topbar 隐藏） */
+.shell-nav-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.shell-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 2px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.shell-back-btn:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text-accent);
+  border-radius: var(--radius-sm);
 }
 
 .shell-topbar {
@@ -831,6 +929,9 @@ onBeforeUnmount(() => {
 
 /* ── Content ─────────────────────────────────────────────────────────── */
 
+/* 内容区宽度取舍：窄窗口（如 1280px：260 左栏 + 208 目录 + 34 右栏）下这里可能只剩 ~448px，
+   个别控件（SettingSecretInput 的 min-width: 220px 等）会横向滚动 —— 可接受的降级：
+   真溢出时由本元素的 overflow 接管滚动，不另设最小宽度（避免把正常宽度下的布局也钉死）。 */
 .shell-content {
   flex: 1;
   min-width: 0;

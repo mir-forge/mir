@@ -12,8 +12,22 @@
       <div v-show="!layout.leftCollapsed" class="splitter" :class="{ dragging: draggingSide === 'left' }" @mousedown="startResize('left', $event)" />
 
       <!-- Center pane -->
-      <div class="center-pane" style="flex:1;min-width:0">
-        <CenterPane v-if="startupReady" />
+      <div class="center-pane" :class="{ 'is-settings-open': settingsReplacesCenter }" style="flex:1;min-width:0">
+        <!-- inert：CenterPane 内部的活动层（.project-pane-layer.project-pane-active /
+             .browser-panel-host / .standalone-browser-slot）自己声明了 visibility: visible +
+             pointer-events: auto，继承自 .center-pane-inner 的 visibility: hidden 对它们无效；
+             inert 会让整棵子树退出 tab 序 / 点击 / 辅助技术焦点，且不销毁 webview。
+             值用 `? '' : undefined`（不是布尔 false）：Vue 的 patchAttr 不把 inert 当特殊布尔属性，
+             传 false 在属性路径下会渲染成 inert="false"（HTML 里「属性存在即生效」）。
+             inert 通过 fallthrough 落到 CenterPane 唯一根节点 .center-pane-inner 上；
+             settingsReplacesCenter 变 false（关闭设置 / 开 live preview）时立刻移除。
+             :host-hidden 只用于把「中间区被覆盖」并入 CenterPane 的 webviewVisibilityEpoch，
+             让设置开关时各重测一次 webview 可见性（否则关闭设置后 guest 可能停留在休眠态）。 -->
+        <CenterPane v-if="startupReady" :inert="settingsReplacesCenter ? '' : undefined" :host-hidden="settingsReplacesCenter" />
+        <!-- 设置打开时占用「中间主区」（状态 B：项目列表 → 设置目录 208px → 设置内容 → 右栏）。
+             设置只替换「会话列表 + 对话窗口」这两段，最左项目列表与最右右栏两态都保留。
+             CenterPane 不卸载、不改 DOM 顺序，只用 CSS visibility / inert 隐藏（见下方样式）。 -->
+        <SettingsOverlay v-if="uiStore.overlayMode" mode="workspace" @close="uiStore.closeOverlay()" />
       </div>
 
       <!-- Splitter R -->
@@ -40,7 +54,7 @@
      </ToastHost>
      <QuickOpenModal v-if="showQuickOpen" @close="showQuickOpen = false" @open="openQuickOpenFile" />
      <WorkspaceModal v-if="showWorkspaces" @close="showWorkspaces = false" />
-     <SettingsOverlay v-if="uiStore.overlayMode" @close="uiStore.closeOverlay()" />
+     <!-- 设置不再挂在这里（全局浮层区）：它已改为占用中间主区，见 .center-pane 内的 SettingsOverlay。 -->
   </div>
 </template>
 
@@ -122,6 +136,15 @@ const showPalette = ref(false)
 const showQuickOpen = ref(false)
 const showWorkspaces = ref(false)
 const startupReady = ref(false)
+
+/**
+ * 设置是否「占用中间主区」（替换会话列表 + 对话窗口）。
+ *
+ * live preview 时设置退化为右侧 440px 浮栏、主界面保持可交互，所以那时不替换中间区。
+ */
+const settingsReplacesCenter = computed(
+  () => uiStore.overlayMode === 'settings' && !uiStore.settingsLivePreview
+)
 
 provide('showPalette', showPalette)
 
@@ -837,6 +860,34 @@ onUnmounted(() => {
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-1);
 }
+.center-pane {
+  /* 设置层（SettingsOverlay mode="workspace"）以 absolute inset:0 覆盖在中间区之上 */
+  position: relative;
+}
+
+/* 设置打开（状态 B）时隐藏中间区内容。
+   只能用 visibility（与 CenterPane 的 .browser-panel-hidden / .standalone-hidden 同一套约定）：
+   严禁改成 display: none 或 v-show —— 那会把 <webview> 从渲染树摘掉，guest 进程的
+   compositor 状态随之销毁，切回对话要整页重载（用户明确禁止）。 */
+.center-pane.is-settings-open :deep(.center-pane-inner) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* visibility 是继承属性，但 CenterPane 里的三个活动层自己声明了
+   `visibility: visible; pointer-events: auto`（.project-pane-layer.project-pane-active /
+   .browser-panel-host / .standalone-browser-slot），会把继承来的 hidden 盖回去 ——
+   所以只隐藏 .center-pane-inner 对它们无效，这里按类名逐个强制隐藏。
+   取舍：这是跨组件内部类名的耦合（不改 CenterPane.vue 的前提下的唯一办法）；
+   门禁 settings-workspace:selftest 会断言这三个类名仍存在于 CenterPane.vue（被改名就变红），
+   且设置层本身还有不透明底色 + inert 兜底。 */
+.center-pane.is-settings-open :deep(.center-pane-inner .project-pane-layer.project-pane-active),
+.center-pane.is-settings-open :deep(.center-pane-inner .browser-panel-host),
+.center-pane.is-settings-open :deep(.center-pane-inner .standalone-browser-slot) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .left-pane {
   flex-shrink: 0;
   background: var(--bg-secondary);

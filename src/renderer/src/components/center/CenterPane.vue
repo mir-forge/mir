@@ -184,6 +184,18 @@ import BrowserDownloadPopover from './BrowserDownloadPopover.vue'
 import RemotePanel from './RemotePanel.vue'
 import Icon from '../ui/Icon.vue'
 
+/**
+ * 宿主（App.vue）是否把中间区盖住了（设置占用中间主区时：`.center-pane.is-settings-open`）。
+ *
+ * 只用于把「中间区被覆盖」并入 webviewVisibilityEpoch：此时 App.vue 会把
+ * .project-pane-layer.project-pane-active / .browser-panel-host / .standalone-browser-slot
+ * 强制 visibility:hidden，若期间正好有别的 epoch 依赖变化（后台开新标签 / domReady /
+ * activeTabId 变更），webviewThrottle 会重测并上报 visible:false → 主进程下发 sleep；
+ * 关闭设置后不会重测，guest 就会「可见但被冻结」。把本信号并入 epoch 就能在
+ * 设置开关时各重测一次（开→上报 false 休眠，关→上报 true 唤醒）。
+ */
+const props = withDefaults(defineProps<{ hostHidden?: boolean }>(), { hostHidden: false })
+
 const { t } = useI18n()
 const projectStore = useProjectStore()
 const webPageStore = useWebPageStore()
@@ -338,6 +350,8 @@ const mountedStandaloneTabs = computed(() => {
  */
 const webviewVisibilityEpoch = computed(() => {
   const parts: string[] = []
+  // 宿主覆盖信号（设置占用中间主区）：放在最前面，开/关各重测一次
+  parts.push(`h:${props.hostHidden ? 1 : 0}`)
   for (const bp of browserStore.projects) {
     parts.push(`b:${bp.id}:${bp.activeTabId ?? ''}:${isBrowserPanelVisible(bp.id) ? 1 : 0}`)
   }
