@@ -27,7 +27,9 @@
         <!-- 设置打开时占用「中间主区」（状态 B：项目列表 → 设置目录 208px → 设置内容 → 右栏）。
              设置只替换「会话列表 + 对话窗口」这两段，最左项目列表与最右右栏两态都保留。
              CenterPane 不卸载、不改 DOM 顺序，只用 CSS visibility / inert 隐藏（见下方样式）。 -->
-        <SettingsOverlay v-if="uiStore.overlayMode" mode="workspace" @close="uiStore.closeOverlay()" />
+        <!-- 设置是一个独立激活态（等价伪项目）：v-if 跟着「当前激活视图是设置」走，
+             不再是可独立写入的全局布尔；点左栏其他项目会走 activateView 自动退出设置态。 -->
+        <SettingsOverlay v-if="uiStore.settingsActive" mode="workspace" @close="uiStore.closeOverlay()" />
       </div>
 
       <!-- Splitter R -->
@@ -143,7 +145,7 @@ const startupReady = ref(false)
  * live preview 时设置退化为右侧 440px 浮栏、主界面保持可交互，所以那时不替换中间区。
  */
 const settingsReplacesCenter = computed(
-  () => uiStore.overlayMode === 'settings' && !uiStore.settingsLivePreview
+  () => uiStore.settingsActive && !uiStore.settingsLivePreview
 )
 
 provide('showPalette', showPalette)

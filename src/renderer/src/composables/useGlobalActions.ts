@@ -5,8 +5,8 @@ import {
   type SettingsRoute
 } from '../stores/ui'
 
-// Settings and plugin manager are always opened as a unified floating overlay,
-// regardless of the current mode (project / browser panel / standalone page).
+// Settings and plugin manager are opened through the ui store, which enters the
+// 「设置」激活态 via viewNavigation.activateView({ kind: 'settings' }).
 export function openSettings(route?: SettingsRoute | string, highlightId?: string) {
   useUIStore().openSettings(route, highlightId)
 }
@@ -31,7 +31,7 @@ export function openPluginManager(tab?: PluginManagerTab, category?: PluginMarke
  */
 export function settingsOverlayOwnsKeyboard(): boolean {
   const uiStore = useUIStore()
-  return uiStore.overlayMode === 'settings' && !uiStore.settingsLivePreview
+  return uiStore.settingsActive && !uiStore.settingsLivePreview
 }
 
 /**
@@ -39,5 +39,5 @@ export function settingsOverlayOwnsKeyboard(): boolean {
  * 写盘类快捷键（编辑器保存 / 查找）只要浮层开着就不能打到背景编辑器。
  */
 export function settingsOverlayIsOpen(): boolean {
-  return useUIStore().overlayMode === 'settings'
+  return useUIStore().settingsActive
 }
