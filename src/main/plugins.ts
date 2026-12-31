@@ -8,6 +8,8 @@ import { randomBytes } from 'crypto'
 import { promisify } from 'util'
 import { getStore } from './store'
 import { getShellPath, buildAugmentedPathEnv, resolveExecutable } from '../shared/commandPath'
+import { normalizePluginManifestMeta } from '../shared/plugins'
+import { resolvePluginProtocolPath } from './pluginProtocolPath'
 import { dispatchAssistantTask, ingestExternalEvent } from './assistant/taskCoordinator'
 import { evalTargetJs, listBrowserTargets } from './assistant/browserInspector'
 import { BUILTIN_HARNESS_AGENT_ID } from '../shared/acp'
@@ -324,7 +326,10 @@ export function discoverPlugins(): PluginRecord[] {
     const manifestPath = join(pluginDir, 'plugin.json')
     if (!existsSync(manifestPath)) continue
     try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PluginManifest
+      // 入口元信息清洗：homepage / repository / panel / settings 里非 http 协议等非法值直接丢弃（不抛错）
+      const { homepage: _rawHomepage, repository: _rawRepository, panel: _rawPanel, settings: _rawSettings, ...restManifest } = parsed
+      const manifest: PluginManifest = { ...restManifest, ...normalizePluginManifestMeta(parsed) }
       const pluginState = state[manifest.id]
       records.push({
         manifest,
@@ -1662,8 +1667,12 @@ export function registerPluginProtocol(): void {
     }
 
     // Plugin file serving
-    const filePath = decodeURIComponent(url.pathname)
-    const fullPath = join(getPluginsDir(), pluginId, filePath)
+    // 路径解析 + 越界防护（pluginId 白名单 / dirname 断言 / 畸形百分号编码不抛错）见 pluginProtocolPath.ts
+    const resolved = resolvePluginProtocolPath(getPluginsDir(), pluginId, url.pathname)
+    if (!resolved.ok) {
+      return new Response(resolved.status === 400 ? 'Bad request' : 'Forbidden', { status: resolved.status })
+    }
+    const { filePath, fullPath } = resolved
     try {
       const content = readFileSync(fullPath)
       const ext = filePath.split('.').pop()?.toLowerCase()

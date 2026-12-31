@@ -103,7 +103,7 @@ import {
 } from './composables/useGlobalActions'
 import { imageLightboxIsOpen } from './composables/useImageLightbox'
 import { initRendererPlugins, reloadRendererPlugin, unloadRendererPlugin } from './plugins/loader'
-import { getAllGlobalViews } from './plugins/registries'
+import { getVisibleGlobalViews } from './plugins/registries'
 import { calcGlobalViewsDockBadge } from './plugins/dockBadge'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 import { activateView, persistCurrentActiveView, resolveAndApplyStartupView } from './utils/viewNavigation'
@@ -164,7 +164,7 @@ const totalDockBadge = computed(() => {
     total += Math.max(0, wp.unreadCount || 0)
   }
   total += browserStore.totalUnreadCount
-  total += calcGlobalViewsDockBadge(getAllGlobalViews())
+  total += calcGlobalViewsDockBadge(getVisibleGlobalViews())
   // 会话未读（Mirai 主会话 / 分支会话 / 各项目的 mir-harness 会话）同样计入 Dock 角标
   total += acpUnreadStore.total
   return total

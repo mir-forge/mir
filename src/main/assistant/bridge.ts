@@ -1072,7 +1072,7 @@ function buildTools(): ToolDescriptor[] {
   {
     name: 'mir_ui',
     description:
-      '打开或切换 MIR 桌面界面窗口与浮层：open_settings（打开设置窗口，可传 section 直接跳转到指定设置分组）、open_plugins（打开插件管理）、close_overlay（关闭当前浮层）、open_remote_panel（打开远程控制面板）、open_browser（切换到内置浏览器）、open_command_palette（打开命令面板）、open_quick_open（打开快速文件跳转）。',
+      '打开或切换 MIR 桌面界面窗口与浮层：open_settings（打开设置窗口，可传 section 直接跳转到指定设置分组）、open_plugins（打开插件管理）、open_plugin_view（打开指定插件的面板视图，需传 pluginId）、close_overlay（关闭当前浮层）、open_remote_panel（打开远程控制面板）、open_browser（切换到内置浏览器）、open_command_palette（打开命令面板）、open_quick_open（打开快速文件跳转）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1081,12 +1081,17 @@ function buildTools(): ToolDescriptor[] {
           enum: [
             'open_settings',
             'open_plugins',
+            'open_plugin_view',
             'close_overlay',
             'open_remote_panel',
             'open_browser',
             'open_command_palette',
             'open_quick_open'
           ]
+        },
+        pluginId: {
+          type: 'string',
+          description: 'action=open_plugin_view 时必填：目标插件 id（其面板视图按 owner / viewId === pluginId 反查）'
         },
         section: {
           type: 'string',
@@ -2650,7 +2655,8 @@ async function executeTool(
         return okText(
           await callRenderer('ui_action', {
             action: strArg(args, 'action'),
-            section: strArg(args, 'section') || undefined
+            section: strArg(args, 'section') || undefined,
+            pluginId: strArg(args, 'pluginId') || undefined
           })
         )
       case 'mir_window': {

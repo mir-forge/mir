@@ -167,7 +167,7 @@ import { useSettingsStore, type StartupPageMode } from '../../../stores/settings
 import { useProjectStore } from '../../../stores/projects'
 import { useBrowserStore, PINNED_BROWSER_PROJECT_ID } from '../../../stores/browser'
 import { useWebPageStore } from '../../../stores/webPages'
-import { getAllGlobalViews } from '../../../plugins/registries'
+import { getVisibleGlobalViews } from '../../../plugins/registries'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
@@ -194,7 +194,7 @@ const extraBrowserProjects = computed(() =>
 )
 
 const globalPluginViews = computed(() =>
-  getAllGlobalViews().map((v) => ({
+  getVisibleGlobalViews().map((v) => ({
     id: v.id,
     label: typeof v.label === 'function' ? v.label() : v.label
   }))

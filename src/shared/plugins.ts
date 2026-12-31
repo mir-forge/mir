@@ -109,6 +109,28 @@ export interface LoadedPluginTheme {
   variants?: Partial<Record<'dark' | 'light', LoadedPluginThemeVariant>>
 }
 
+/** 设置入口类型：view = 插件面板内的设置页，command = 执行已注册命令，url = 外部链接 */
+export type PluginSettingsEntry = 'view' | 'command' | 'url'
+
+/** 插件主面板声明（缺省 viewId = manifest.id） */
+export interface PluginPanelDeclaration {
+  viewId?: string
+  label?: string
+}
+
+/** 声明式设置入口（渲染层 PluginManager 据此显示「设置」按钮） */
+export interface PluginSettingsDeclaration {
+  /** 入口类型，默认 'view' */
+  entry?: PluginSettingsEntry
+  /** entry='view' 时用，缺省 = manifest.id */
+  viewId?: string
+  /** entry='command' 时用 */
+  commandId?: string
+  /** entry='url' 时用（必须 http/https） */
+  url?: string
+  label?: string
+}
+
 export interface PluginManifest {
   id: string
   name: string
@@ -142,6 +164,97 @@ export interface PluginManifest {
    * 声明式 Rule 文件路径（相对于插件安装目录，如 `rules/AGENTS.md`）。
    */
   rules?: string[]
+  /** 官网 / 仓库 / 文档地址（只接受 http/https，非法值在解析时被丢弃） */
+  homepage?: string
+  /** 源码仓库地址（缺省回退 homepage） */
+  repository?: string
+  /** 主面板视图声明（缺省 = manifest.id） */
+  panel?: PluginPanelDeclaration
+  /** 声明式设置入口（缺省不显示「设置」按钮） */
+  settings?: PluginSettingsDeclaration
+}
+
+/** 规范化后的清单元信息（只含被清洗过的入口字段） */
+export interface PluginManifestMeta {
+  homepage?: string
+  repository?: string
+  panel?: PluginPanelDeclaration
+  settings?: PluginSettingsDeclaration
+}
+
+const HTTP_URL_RE = /^https?:\/\//i
+
+function normalizeMetaHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const url = raw.trim()
+  if (!url || !HTTP_URL_RE.test(url)) return undefined
+  return url
+}
+
+function normalizeMetaText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const text = raw.trim()
+  return text || undefined
+}
+
+/**
+ * 清洗清单里的入口元信息（homepage / repository / panel / settings）。
+ *
+ * - 非 http/https 的 homepage / repository / settings.url 一律**丢弃**该字段（不抛错）；
+ * - settings.entry 非法值降级为 `'view'`；
+ * - entry='url' 但 url 非法 / entry='command' 但缺 commandId 时整个 settings 丢弃；
+ * - 没有任何入口字段时返回空对象 `{}`。
+ */
+export function normalizePluginManifestMeta(
+  manifest: Partial<PluginManifest> | null | undefined
+): PluginManifestMeta {
+  const out: PluginManifestMeta = {}
+  if (!manifest || typeof manifest !== 'object') return out
+
+  const homepage = normalizeMetaHttpUrl(manifest.homepage)
+  if (homepage) out.homepage = homepage
+  const repository = normalizeMetaHttpUrl(manifest.repository)
+  if (repository) out.repository = repository
+
+  const panelRaw = manifest.panel
+  if (panelRaw && typeof panelRaw === 'object') {
+    const viewId = normalizeMetaText(panelRaw.viewId)
+    const label = normalizeMetaText(panelRaw.label)
+    if (viewId || label) {
+      out.panel = {
+        ...(viewId ? { viewId } : {}),
+        ...(label ? { label } : {})
+      }
+    }
+  }
+
+  const settingsRaw = manifest.settings
+  if (settingsRaw && typeof settingsRaw === 'object') {
+    const rawEntry = settingsRaw.entry
+    const entry: PluginSettingsEntry =
+      rawEntry === 'view' || rawEntry === 'command' || rawEntry === 'url' ? rawEntry : 'view'
+    const viewId = normalizeMetaText(settingsRaw.viewId)
+    const commandId = normalizeMetaText(settingsRaw.commandId)
+    const url = normalizeMetaHttpUrl(settingsRaw.url)
+    const label = normalizeMetaText(settingsRaw.label)
+
+    // 必要字段缺失（command 无 commandId / url 非 http）时整个 settings 入口作废
+    if (entry === 'command' && !commandId) {
+      // drop
+    } else if (entry === 'url' && !url) {
+      // drop
+    } else {
+      out.settings = {
+        entry,
+        ...(entry === 'view' && viewId ? { viewId } : {}),
+        ...(entry === 'command' && commandId ? { commandId } : {}),
+        ...(entry === 'url' && url ? { url } : {}),
+        ...(label ? { label } : {})
+      }
+    }
+  }
+
+  return out
 }
 
 export interface PluginAgentContributions {
@@ -179,6 +292,8 @@ export interface PluginMarketEntry {
   /** 插件图标（可选，向后兼容）：icons.ts 图标名 / emoji / 插件目录内相对路径 */
   icon?: string
   homepage?: string
+  /** 许可证标识（如 MIT），市场索引里原样保留 */
+  license?: string
   kind?: PluginKind
   tags?: string[]
   capabilities?: PluginCapability[]

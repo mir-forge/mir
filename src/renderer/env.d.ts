@@ -691,12 +691,14 @@ interface PathMentionEntry {
 // Single declaration lives in @shared/docPreview (main + preload + renderer).
 type DocumentPreviewResult = import('@shared/docPreview').DocumentPreviewResult
 
+// 与 src/shared/plugins.ts 的 PluginManifest 保持同步（global 环境声明里不能直接 import 类型，手工对齐）
 interface PluginManifest {
   id: string
   name: string
   version: string
   description?: string
   author?: string
+  icon?: string
   kind?: import('@shared/plugins').PluginKind
   main?: string
   mainMain?: string
@@ -705,6 +707,10 @@ interface PluginManifest {
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string>; enabled?: boolean }>
   skills?: string[]
   rules?: string[]
+  homepage?: string
+  repository?: string
+  panel?: import('@shared/plugins').PluginPanelDeclaration
+  settings?: import('@shared/plugins').PluginSettingsDeclaration
 }
 
 interface PluginInstallResult {

@@ -168,7 +168,7 @@ import {
   getTabType,
   getActiveGlobalViewId,
   getMountedGlobalViews,
-  getAllGlobalViews,
+  getVisibleGlobalViews,
   prewarmGlobalView,
   isGlobalViewMounted,
   setActiveGlobalViewId
@@ -493,7 +493,7 @@ function scheduleGlobalViewPrewarm(delayMs: number) {
   globalViewPrewarmTimer = setTimeout(() => {
     globalViewPrewarmTimer = null
     globalViewPrewarmStarted = true
-    const candidates = getAllGlobalViews().filter(v => v.prewarm !== false)
+    const candidates = getVisibleGlobalViews().filter(v => v.prewarm !== false)
     const nextView = candidates.find(v => !isGlobalViewMounted(v.id))
     if (!nextView) return
     prewarmGlobalView(nextView.id)
@@ -505,9 +505,9 @@ function scheduleGlobalViewPrewarm(delayMs: number) {
 }
 
 watch(
-  () => getAllGlobalViews().map(v => `${v.id}:${v.prewarm !== false ? 1 : 0}`).join(','),
+  () => getVisibleGlobalViews().map(v => `${v.id}:${v.prewarm !== false ? 1 : 0}`).join(','),
   () => {
-    const candidates = getAllGlobalViews().filter(v => v.prewarm !== false)
+    const candidates = getVisibleGlobalViews().filter(v => v.prewarm !== false)
     if (candidates.some(v => !isGlobalViewMounted(v.id))) {
       scheduleGlobalViewPrewarm(
         globalViewPrewarmStarted ? GLOBAL_VIEW_PREWARM_INTERVAL_MS : GLOBAL_VIEW_PREWARM_INITIAL_DELAY_MS

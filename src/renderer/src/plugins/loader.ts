@@ -123,7 +123,8 @@ function createContext(pluginId: string, pluginIcon?: string) {
       registerGlobal: (reg: GlobalViewRegistration) => {
         registeredGlobalViewIds.push(reg.id)
         // 图标向后兼容：插件自己传的 icon（emoji 或图标名）优先；没传才用 manifest.icon
-        registerGlobalView({ ...reg, icon: reg.icon || pluginIcon || 'plugin' })
+        // ownerPluginId 自动回填：供「打开插件面板 / 设置」入口按 pluginId 反查
+        registerGlobalView({ ...reg, icon: reg.icon || pluginIcon || 'plugin', ownerPluginId: pluginId })
       },
       unregisterGlobal: (id: string) => unregisterGlobalView(id),
       activateGlobal: activateGlobalView,
