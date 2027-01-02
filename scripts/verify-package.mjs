@@ -309,6 +309,7 @@ function verifyWinPackage() {
     ['ucrt64/bin/git.exe', 'git 本体'],
     ['ucrt64/bin/libcurl-4.dll', 'HTTPS 传输（git 动态加载 libcurl）'],
     ['usr/bin/ls.exe', 'coreutils（终端 / Agent bash 的基本命令）'],
+    ['usr/bin/locale.exe', 'MSYS2 locale（/etc/profile.d/lang.sh 调它）'],
     ['usr/bin/sh.exe', 'MSYS2 sh（bash 的 sh 别名）'],
     ['etc/gitconfig', 'Git for Windows 系统级配置（已删 [credential]/[include]）'],
     ['LICENSE.txt', 'GPLv2 许可证全文（合规要求）']

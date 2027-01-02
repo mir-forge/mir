@@ -59,6 +59,7 @@
     "browser-downloads:selftest": "node scripts/browser-downloads-selftest.mjs",
     "browser-downloads-engine:selftest": "node scripts/browser-downloads-engine-selftest.mjs",
     "pty-shell:selftest": "node scripts/pty-shell-selftest.mjs",
+    "win-terminal:selftest": "node scripts/win-terminal-selftest.mjs",
     "win-launch:selftest": "node scripts/win-launch-selftest.mjs",
     "selftest:win": "node scripts/win-selftest.mjs",
     "pty-spawn:selftest": "node scripts/pty-spawn-selftest.mjs",

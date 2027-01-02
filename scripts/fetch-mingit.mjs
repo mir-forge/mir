@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 拉取 Git for Windows 的 **MinGit** + 从同版本 PortableGit 接枝 bash，校验 sha256、解压、裁剪，
+ * 拉取 Git for Windows 的 **MinGit** + 从同版本 PortableGit 接枝 bash 与 locale，校验 sha256、解压、裁剪，
  * 落到 `resources/mingit`（Windows 打包内置 git + bash + coreutils）。
  *
  * 为什么是「MinGit + 接枝」而不是 PortableGit（上一版）或纯 MinGit：
@@ -8,8 +8,13 @@
  *     需要真 bash（`shellPath` 认 `bash.exe` 这个名字，且需要启动器设好 MSYSTEM/PATH）；
  *   - PortableGit 齐全但太大（裁剪后仍有 333.5MB，用户已否决）；
  *   - 所以：MinGit 作底（git + coreutils + MSYS2 运行时）+ 从同版本 PortableGit 归档里只取
- *     2 个小文件（`bin/bash.exe` 44KB 启动器、`usr/bin/bash.exe` 2.4MB 本体），再裁掉
- *     credential manager 整套、文档与 .docx 工具 → 约 71MB。
+ *     3 个小文件（`bin/bash.exe` 44KB 启动器、`usr/bin/bash.exe` 2.4MB 本体、
+ *     `usr/bin/locale.exe` 44KB 的 MSYS2 locale），再裁掉 credential manager 整套、文档与
+ *     .docx 工具 → 约 71MB；
+ *   - **为什么还要接枝 `usr/bin/locale.exe`**：MinGit 自带 `etc/profile.d/lang.sh`（登录 bash 会 source），
+ *     它在没设 LC_ALL/LC_CTYPE/LANG 时 `exec /usr/bin/locale -uU` 定 LANG；MIR 在 win32 上刻意
+ *     不设任何 LC_* / LANG（MSYS2 没有 en_US.UTF-8 locale），而 MinGit 没带 locale.exe →
+ *     每次登录终端与 Agent 的 `bash -lc` 都报 `bash: /usr/bin/locale: No such file or directory`。
  *
  * 设计取舍：
  *   - **二进制不入库**：仓库只保留脚本 + `scripts/mingit.lock.json`（两个归档的来源 / sha256 /
