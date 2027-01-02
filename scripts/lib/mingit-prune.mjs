@@ -39,6 +39,7 @@ export const PRUNE_DIRS = [
 ]
 
 /** 要删除的单个文件（相对路径）。 */
+// 注意：usr/bin 与 etc/ 下的文件不在裁剪范围里 —— 尤其 usr/bin/locale.exe 必须保留（etc/profile.d/lang.sh 调它）。
 export const PRUNE_FILES = [
   // ── credential manager 整套（~53.2MB）：GCM 本体 + 它的 UI / 登录依赖 ──
   ['ucrt64/bin/git-credential-manager.exe', 'Git Credential Manager 本体（31.2MB，Avalonia/.NET）'],

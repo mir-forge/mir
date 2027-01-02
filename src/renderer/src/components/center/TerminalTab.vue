@@ -430,6 +430,12 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
 }
+/* 终端内容区留白：必须加在 .xterm 上（FitAddon 会从 cols/rows 里扣掉 .xterm 的 padding）；
+   不能加在 .terminal-container 上 —— FitAddon 只读父容器宽高、不减其 padding，会算多列导致右侧被裁。 */
+.terminal-wrap :deep(.xterm) {
+  padding: 8px 12px;
+  box-sizing: border-box;
+}
 /* xterm forces a black viewport; keep its surface in the theme. */
 .terminal-wrap :deep(.xterm-viewport),
 .terminal-wrap :deep(.xterm-screen),

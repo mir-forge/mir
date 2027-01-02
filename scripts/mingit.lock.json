@@ -10,7 +10,7 @@
   "buildScripts": "https://github.com/git-for-windows/build-extra",
   "dest": "resources/mingit",
   "cacheDir": ".mingit-cache",
-  "notes": "载荷 = MinGit（git + coreutils + MSYS2 运行时，122MB）+ 从同版本 PortableGit 归档里接枝 2 个小文件（bin/bash.exe 启动器 44KB、usr/bin/bash.exe 2.4MB）—— 官方 MinGit zip 不含 bin/bash.exe（整个 bin/ 目录都没有），而 pi 的 bash 工具要真 bash。解压后按 scripts/lib/mingit-prune.mjs 裁掉 credential manager 整套（GCM + SkiaSharp + ANGLE + MSAL，53MB）、文档（1.3MB）与 docx 转换工具（1MB），最终约 75MB（上一版 PortableGit 方案是 333.5MB，用户否决了体积）。目录名保留 resources/mingit（与 extraResources / verify / shellPaths 的历史契约一致）。",
+  "notes": "载荷 = MinGit（git + coreutils + MSYS2 运行时，122MB）+ 从同版本 PortableGit 归档里接枝 3 个小文件（bin/bash.exe 启动器 44KB、usr/bin/bash.exe 2.4MB、usr/bin/locale.exe 44KB）—— 官方 MinGit zip 不含 bin/bash.exe（整个 bin/ 目录都没有），而 pi 的 bash 工具要真 bash；另外 MinGit 带了 etc/profile.d/lang.sh 却不带它调的 usr/bin/locale.exe，不接枝的话每次登录 bash 都会刷 `bash: /usr/bin/locale: No such file or directory`。解压后按 scripts/lib/mingit-prune.mjs 裁掉 credential manager 整套（GCM + SkiaSharp + ANGLE + MSAL，53MB）、文档（1.3MB）与 docx 转换工具（1MB），最终约 75MB（上一版 PortableGit 方案是 333.5MB，用户否决了体积）。目录名保留 resources/mingit（与 extraResources / verify / shellPaths 的历史契约一致）。",
   "assets": {
     "win32-x64": {
       "base": {
@@ -37,6 +37,11 @@
             "path": "usr/bin/bash.exe",
             "sha256": "3fdb5db63b4182ae86a531fdcd26493dc3df92577c1f09a47bcf7a3f804acbef",
             "why": "真 bash 本体（与 MinGit 自带的 usr/bin/sh.exe 字节相同，从 PortableGit 取以保持来源清晰）；只依赖 msys-2.0.dll，MinGit 的 usr/bin 已带"
+          },
+          {
+            "path": "usr/bin/locale.exe",
+            "sha256": "0a97b541fcf3e7d1d7d811b8ddd706f5700a7ae0b80f9b144ebe94dddf9beea2",
+            "why": "MSYS2 locale（msys2-runtime 包）：MinGit 自带 etc/profile.d/lang.sh，它在没设 LC_ALL/LC_CTYPE/LANG 时会 exec /usr/bin/locale -uU 来定 LANG（MIR win32 刻意不设任何 LC_*/LANG）；官方 MinGit 只带这个脚本、不带 locale.exe，登录 bash 每次都报 bash: /usr/bin/locale: No such file or directory。只依赖 MinGit usr/bin 已有的 msys-2.0.dll"
           }
         ]
       },
@@ -48,12 +53,14 @@
         "ucrt64/bin/libcurl-4.dll",
         "ucrt64/libexec/git-core/git-credential-wincred.exe",
         "usr/bin/bash.exe",
+        "usr/bin/locale.exe",
         "usr/bin/sh.exe",
         "usr/bin/ls.exe",
         "usr/bin/grep.exe",
         "usr/bin/sed.exe",
         "etc/gitconfig",
         "etc/profile",
+        "etc/profile.d/lang.sh",
         "ucrt64/share/git-core/templates/description",
         "LICENSE.txt"
       ],
