@@ -10,7 +10,7 @@
  */
 import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -22,10 +22,18 @@ const bundlePath = join(workDir, 'harnessModels.mjs')
 
 function bundleModule() {
   const esbuild = resolveEsbuildBin(root)
+  const entryPath = join(workDir, 'entry.ts')
+  writeFileSync(
+    entryPath,
+    [
+      `export * from ${JSON.stringify(join(root, 'src', 'shared', 'harnessModels.ts'))}`,
+      `export * from ${JSON.stringify(join(root, 'src', 'shared', 'harness.ts'))}`
+    ].join('\n') + '\n'
+  )
   execFileSync(
     esbuild,
     [
-      join(root, 'src', 'shared', 'harnessModels.ts'),
+      entryPath,
       '--bundle',
       '--format=esm',
       '--platform=node',
@@ -97,7 +105,13 @@ async function main() {
   const {
     discoverHarnessModels,
     parseModelListPayload,
-    modelEndpointCandidates
+    modelEndpointCandidates,
+    mergeHarnessModels,
+    detectHarnessProviderType,
+    normalizeHarnessConfig,
+    resolveHarnessModel,
+    harnessModelKey,
+    applyHarnessEnvOverrides
   } = await import(pathToFileURL(bundlePath).href)
 
   /* -------------------------- 1. OpenAI 兼容格式 -------------------------- */
@@ -346,6 +360,124 @@ async function main() {
     assert(!ftp.ok && /http/.test(ftp.error ?? ''), `ftp: ${JSON.stringify(ftp)}`)
     const empty = await discoverHarnessModels({ apiBase: '   ' })
     assert(!empty.ok && /接口地址/.test(empty.error ?? ''), `empty: ${JSON.stringify(empty)}`)
+  })
+
+
+  /* ------------------------- 13. 纯函数：协议检测 -------------------------- */
+  await check('协议检测：/v1/messages → anthropic；/v1beta / googleapis → google；:11434 / /api/generate → ollama；/v1 → openai-compat；兜底猜测', () => {
+    const cases = [
+      ['https://api.anthropic.com/v1/messages', 'anthropic', false],
+      ['https://generativelanguage.googleapis.com/v1beta', 'google', false],
+      ['https://example.com/v1beta', 'google', false],
+      ['http://127.0.0.1:11434/api/generate', 'ollama', false],
+      ['http://localhost:11434', 'ollama', false],
+      ['https://api.openai.com/v1', 'openai-compat', false],
+      ['https://api.example.com/custom', 'openai-compat', true],
+      ['', 'openai-compat', true]
+    ]
+    for (const [url, type, guessed] of cases) {
+      const res = detectHarnessProviderType(url)
+      assert(res.type === type, `${url} expected ${type}, got ${res.type}`)
+      assert(res.guessed === guessed, `${url} guessed expected ${guessed}, got ${res.guessed}`)
+      assert(typeof res.reason === 'string' && res.reason.length > 0, `${url} missing reason`)
+    }
+  })
+
+  /* -------------------- 14. 纯函数：获取模型只补空缺 ---------------------- */
+  await check('获取模型：同 id 保留手写字段、只补空缺；新增按已知表补全；统计 added/preserved/overwritten=0', () => {
+    const existing = [
+      {
+        id: 'gpt-5',
+        name: '我的手写 GPT',
+        reasoningEffort: 'low',
+        contextWindow: 123456,
+        maxTokens: 4321,
+        supportsImages: false,
+        source: 'manual'
+      },
+      { id: 'custom-x', name: '手写 X', reasoningEffort: 'medium', source: 'manual' },
+      { id: 'qwen3:32b', source: 'manual' }
+    ]
+    const fetched = [
+      { id: 'gpt-5', name: 'GPT-5 Upstream' },
+      { id: 'custom-x', name: 'Upstream X' },
+      { id: 'qwen3:32b', name: 'Qwen3 Upstream' },
+      { id: 'gpt-5-mini' }
+    ]
+    const { models, stats } = mergeHarnessModels(existing, fetched)
+    assert(stats.added === 1, `added expected 1, got ${stats.added}`)
+    assert(stats.preserved === 3, `preserved expected 3, got ${stats.preserved}`)
+    assert(stats.overwritten === 0, `overwritten expected 0, got ${stats.overwritten}`)
+    const gpt5 = models.find((m) => m.id === 'gpt-5')
+    assert(gpt5.name === '我的手写 GPT', '手写展示名被覆盖')
+    assert(gpt5.reasoningEffort === 'low', '手写推理强度被覆盖')
+    assert(gpt5.contextWindow === 123456, '手写上下文被覆盖')
+    assert(gpt5.maxTokens === 4321, '手写输出上限被覆盖')
+    assert(gpt5.supportsImages === false, '手写图片开关被覆盖')
+    const custom = models.find((m) => m.id === 'custom-x')
+    assert(custom.name === '手写 X' && custom.reasoningEffort === 'medium', '手写字段被覆盖')
+    assert(custom.contextWindow === undefined && custom.maxTokens === undefined, '空缺字段不应被乱填')
+    const qwen = models.find((m) => m.id === 'qwen3:32b')
+    assert(qwen.name === 'Qwen3 Upstream', `空缺展示名应补上游值，got ${qwen.name}`)
+    assert(qwen.contextWindow === 131072 && qwen.maxTokens === 32768, '已知模型空缺能力应按已知表补全')
+    const mini = models.find((m) => m.id === 'gpt-5-mini')
+    assert(mini && mini.name === 'GPT-5 mini' && mini.contextWindow === 400000, '新增模型应带已知表补全')
+    assert(mini.source === 'fetched', '新增模型来源应为 fetched')
+  })
+
+  /* ------------- 15. 纯函数：v1 → v2 迁移与复合键不冲突 ------------------ */
+  await check('配置迁移：扁平 v1 → providers[] + defaultModel；模型级 apiKey / apiBase 拆独立 provider 不丢数据', () => {
+    const migrated = normalizeHarnessConfig({
+      apiBase: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-top',
+      model: 'm2',
+      models: [
+        { id: 'm1', name: 'M1' },
+        { id: 'm2', name: 'M2', apiBase: 'https://other.example/v1', apiKey: 'sk-model' }
+      ],
+      systemPrompt: 'keep me',
+      maxTurns: 7
+    })
+    assert(migrated.schemaVersion === 2, 'schemaVersion 应为 2')
+    assert(migrated.providers.length === 2, `应拆成 2 个 provider，got ${migrated.providers.length}`)
+    const def = migrated.providers.find((p) => p.id === 'default')
+    assert(def && def.apiKey === 'sk-top' && def.apiBase === 'https://api.deepseek.com/v1', '默认 provider 应继承顶层配置')
+    assert(def.models.some((m) => m.id === 'm1'), 'm1 应在默认 provider')
+    const extra = migrated.providers.find((p) => p.id !== 'default')
+    assert(extra && extra.apiKey === 'sk-model' && extra.apiBase === 'https://other.example/v1', '模型级 apiKey/apiBase 应拆独立 provider')
+    assert(extra.models.some((m) => m.id === 'm2'), 'm2 应在独立 provider')
+    assert(migrated.defaultModel.providerId === extra.id && migrated.defaultModel.modelId === 'm2', '旧 model 应映射为 defaultModel 复合引用')
+    assert(migrated.maxTurns === 7 && migrated.systemPrompt === 'keep me', '其余字段应保留')
+  })
+
+  await check('复合键：同名模型按 providerId::modelId 不冲突；前缀开关影响展示名；环境变量只覆盖默认 provider', () => {
+    const config = normalizeHarnessConfig({
+      schemaVersion: 2,
+      providers: [
+        {
+          id: 'p1', name: 'Provider One', type: 'openai-compat', apiBase: 'https://one.example/v1',
+          apiKey: 'k1', enabled: true, showNamePrefix: false,
+          models: [{ id: 'same', name: 'Model A' }]
+        },
+        {
+          id: 'p2', name: 'Provider Two', type: 'openai-compat', apiBase: 'https://two.example/v1',
+          apiKey: 'k2', enabled: true, showNamePrefix: true,
+          models: [{ id: 'same', name: 'Model B' }, { id: 'other', name: 'Other' }]
+        }
+      ],
+      defaultModel: { providerId: 'p2', modelId: 'same' }
+    })
+    const a = resolveHarnessModel(config, harnessModelKey('p1', 'same'))
+    const b = resolveHarnessModel(config, harnessModelKey('p2', 'same'))
+    assert(a.apiBase === 'https://one.example/v1' && a.apiKey === 'k1' && a.label === 'Model A', `p1 解析错误：${JSON.stringify(a)}`)
+    assert(b.apiBase === 'https://two.example/v1' && b.apiKey === 'k2' && b.label === 'Provider Two · Model B', `p2 解析错误：${JSON.stringify(b)}`)
+    const fallback = resolveHarnessModel(config, 'missing-id')
+    assert(fallback.providerId === 'p2' && fallback.id === 'same', `未知模型应回落默认模型：${JSON.stringify(fallback)}`)
+    const envConfig = applyHarnessEnvOverrides(config, { MIR_HARNESS_API_KEY: 'env-key', MIR_HARNESS_API_BASE: 'https://env.example/v1' })
+    const envP2 = envConfig.providers.find((p) => p.id === 'p2')
+    const envP1 = envConfig.providers.find((p) => p.id === 'p1')
+    assert(envP2.apiKey === 'env-key' && envP2.apiBase === 'https://env.example/v1', 'env 应覆盖默认模型所在 provider')
+    assert(envP1.apiKey === 'k1' && envP1.apiBase === 'https://one.example/v1', '非目标 provider 不应被 env 覆盖')
   })
 
   /* ------------------------------- 汇总 --------------------------------- */

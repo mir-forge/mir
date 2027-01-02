@@ -140,7 +140,15 @@ function optionValue(configOptions, id) {
 function optionValues(configOptions, id) {
   const option = (configOptions ?? []).find((entry) => entry?.id === id)
   const options = Array.isArray(option?.options) ? option.options : []
-  return options.map((item) => item?.value).filter((value) => typeof value === 'string').sort()
+  const values = []
+  for (const item of options) {
+    if (item && Array.isArray(item.options)) {
+      for (const nested of item.options) if (typeof nested?.value === 'string') values.push(nested.value)
+    } else if (typeof item?.value === 'string') {
+      values.push(item.value)
+    }
+  }
+  return values.sort()
 }
 
 /* ------------------------------- 假 LLM 服务 ------------------------------- */
@@ -502,9 +510,9 @@ async function main() {
     checkEqual(
       '初始模型下拉选项与临时 config 一致',
       JSON.stringify(optionValues(session?.configOptions, 'model')),
-      JSON.stringify(['fake-model-a', 'fake-model-b'])
+      JSON.stringify(['default::fake-model-a', 'default::fake-model-b'])
     )
-    checkEqual('初始 currentValue 是配置默认模型 A', optionValue(session?.configOptions, 'model'), 'fake-model-a')
+    checkEqual('初始 currentValue 是配置默认模型 A', optionValue(session?.configOptions, 'model'), 'default::fake-model-a')
 
     /* ---------------- 2. 改 config（加模型 / 改默认）后 reload ---------------- */
     section('2. 加模型 + 改默认模型后 mir/config/reload 推新 configOptions')
@@ -524,12 +532,12 @@ async function main() {
     checkEqual(
       '刷新后的 model options 含新加入的 fake-model-c',
       JSON.stringify(optionValues(firstUpdate?.configOptions, 'model')),
-      JSON.stringify(['fake-model-a', 'fake-model-b', 'fake-model-c'])
+      JSON.stringify(['default::fake-model-a', 'default::fake-model-b', 'default::fake-model-c'])
     )
     checkEqual(
       '当前会话模型 A 仍有效时不被默认模型覆盖（currentValue 保持 A）',
       optionValue(firstUpdate?.configOptions, 'model'),
-      'fake-model-a'
+      'default::fake-model-a'
     )
 
     /* ------------- 3. 删掉正在用的模型后 reload：收敛到新默认模型 ------------- */
@@ -550,22 +558,22 @@ async function main() {
     checkEqual(
       '被删除的模型不再出现在 options 中',
       JSON.stringify(optionValues(secondUpdate?.configOptions, 'model')),
-      JSON.stringify(['fake-model-b', 'fake-model-c'])
+      JSON.stringify(['default::fake-model-b', 'default::fake-model-c'])
     )
     checkEqual(
       '失效的 currentValue 收敛为新默认模型 fake-model-c（不是空白 / 未知值）',
       optionValue(secondUpdate?.configOptions, 'model'),
-      'fake-model-c'
+      'default::fake-model-c'
     )
     await waitFor(() => {
       const persisted = readPersistedSession(homeDir, sessionId)
-      return persisted?.config?.model === 'fake-model-c'
+      return persisted?.config?.model === 'default::fake-model-c'
     }, 2000)
     const persistedAfterConverge = readPersistedSession(homeDir, sessionId)
     checkEqual(
       '失效模型收敛已写盘持久化',
       persistedAfterConverge?.config?.model,
-      'fake-model-c'
+      'default::fake-model-c'
     )
 
     await withTimeout(
@@ -600,12 +608,12 @@ async function main() {
     checkEqual(
       '幂等 reload 后 currentValue 仍是 fake-model-c',
       optionValue(lastIdempotent?.configOptions, 'model'),
-      'fake-model-c'
+      'default::fake-model-c'
     )
     checkEqual(
-      '幂等 reload 后 options 仍是 [fake-model-b, fake-model-c]',
+      '幂等 reload 后 options 仍是 [default::fake-model-b, default::fake-model-c]',
       JSON.stringify(optionValues(lastIdempotent?.configOptions, 'model')),
-      JSON.stringify(['fake-model-b', 'fake-model-c'])
+      JSON.stringify(['default::fake-model-b', 'default::fake-model-c'])
     )
     checkEqual('值不变时 reload 不重复写盘（session 文件 mtime 不变）', statSync(sessionFile).mtimeMs, mtimeBefore)
     checkEqual('值不变时 reload 不改写 session 文件内容', readFileSync(sessionFile, 'utf8'), contentBefore)
@@ -626,7 +634,7 @@ async function main() {
     checkEqual(
       '新会话 currentValue 是新默认模型 fake-model-c',
       optionValue(newSession?.configOptions, 'model'),
-      'fake-model-c'
+      'default::fake-model-c'
     )
 
     /* ----------------------------- 6. 主进程静态守卫 --------------------------- */

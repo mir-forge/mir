@@ -216,7 +216,7 @@ try {
   })
 
   await check('凭据字段路径已声明（models apiKey / agents env / schedules webhookToken）', () => {
-    assertEqual(getDomainSpec('models').credentialPaths, ['apiKey', 'models[].apiKey'])
+    assertEqual(getDomainSpec('models').credentialPaths, ['apiKey', 'models[].apiKey', 'providers[].apiKey'])
     assertEqual(getDomainSpec('agents').credentialPaths, ['agents[].env', 'mcpServers[].env'])
     assert(getDomainSpec('tasks').credentialPaths.includes('jobs[].webhookToken'), 'schedules webhookToken')
     assertEqual(getDomainSpec('credentials').storeKeys, [
@@ -590,6 +590,33 @@ try {
     assertEqual(removed.length, 2)
     // 原对象不被修改
     assertEqual(data.apiKey, 'sk-top-secret')
+  })
+
+  await check('stripCredentials / preserveCredentials 支持 models 域 v2（providers[].apiKey）', () => {
+    const v2 = {
+      schemaVersion: 2,
+      providers: [
+        { id: 'p1', name: 'P1', type: 'openai-compat', apiBase: 'https://x/v1', apiKey: 'sk-p1', models: [{ id: 'm1' }] },
+        { id: 'p2', name: 'P2', type: 'openai-compat', apiBase: 'https://y/v1', apiKey: 'sk-p2', models: [] }
+      ],
+      defaultModel: { providerId: 'p1', modelId: 'm1' }
+    }
+    const stripped = stripCredentials('models', v2)
+    assert(!('apiKey' in stripped.value.providers[0]), 'v2 provider apiKey 应被剔除')
+    assert(!('apiKey' in stripped.value.providers[1]), 'v2 provider apiKey 应被剔除')
+    assertEqual(stripped.value.providers[0].apiBase, 'https://x/v1')
+    assertEqual(stripped.removed.length, 2)
+    const local = {
+      schemaVersion: 2,
+      providers: [{ id: 'p1', apiKey: 'local-p1', models: [{ id: 'm1' }] }]
+    }
+    const incoming = {
+      schemaVersion: 2,
+      providers: [{ id: 'p1', apiKey: '', models: [{ id: 'm1' }] }]
+    }
+    const kept = preserveCredentials('models', local, incoming)
+    assertEqual(kept.value.providers[0].apiKey, 'local-p1', 'v2 包里缺失/空串的 provider apiKey 保留本地')
+    assert(kept.preserved.some((label) => label.includes('providers')), `应报告保留 v2 provider apiKey：${JSON.stringify(kept.preserved)}`)
   })
 
   await check('stripCredentials 剔除 agents[].env / mcpServers[].env', () => {
@@ -1151,18 +1178,22 @@ try {
     assert(projects.some((p) => p.name === 'local-proj'), '本地项目保留')
     assert(projects.some((p) => p.path === join(targetHome, 'proj')), `包内项目应还原路径：${JSON.stringify(projects)}`)
 
-    // models 文件：apiKey 保留本地（包里没有），其余 replace
+    // models 文件：migrate v1→v2；本地 provider 级 / 模型级 apiKey 都必须保留（模型级拆独立 provider）
     const models = JSON.parse(readFileSync(join(targetHome, '.mir-harness/config.json'), 'utf8'))
-    assertEqual(models.apiKey, 'local-api-key', '本地 apiKey 必须保留')
-    const localModelEntry = models.models.find((m) => m.id === 'm1')
-    assert(localModelEntry, `归一化后 m1 仍应在 models 列表里：${JSON.stringify(models.models)}`)
-    assertEqual(localModelEntry.apiKey, 'local-m1', '本地 models[].apiKey 必须保留')
+    assertEqual(models.schemaVersion, 2, '导入后应归一化为 v2')
+    const defaultProvider = models.providers.find((p) => p.id === 'default')
+    assert(defaultProvider, `应有 default supplier：${JSON.stringify(models.providers)}`)
+    assertEqual(defaultProvider.apiKey, 'local-api-key', '本地 provider apiKey 必须保留')
+    assertEqual(defaultProvider.apiBase, 'https://api.deepseek.com/v1', '非凭据字段按 replace 覆盖')
+    const modelWithM1 = models.providers.find((p) => p.models.some((m) => m.id === 'm1'))
+    assert(modelWithM1, `归一化后 m1 仍应在 providers 列表里：${JSON.stringify(models.providers)}`)
+    assertEqual(modelWithM1.apiKey, 'local-m1', '本地 models[].apiKey 拆为独立 provider 保留')
+    const selectedProvider = models.providers.find((p) => p.id === models.defaultModel.providerId)
     assert(
-      models.models.some((m) => m.id === models.model),
-      '归一化后选中的 model 必须在 models 列表里'
+      selectedProvider?.models.some((m) => m.id === models.defaultModel.modelId),
+      '归一化后选中的 defaultModel 必须在 providers 列表里'
     )
-    assertEqual(models.apiBase, 'https://api.deepseek.com/v1', '非凭据字段按 replace 覆盖')
-    assertEqual(models.model, 'deepseek-chat')
+    assertEqual(models.defaultModel.modelId, 'deepseek-chat')
 
     // memory 文件：replace
     assertEqual(readFileSync(join(targetHome, '.mir/assistant-memory.md'), 'utf8'), '# 记忆\n- 源机条目\n')

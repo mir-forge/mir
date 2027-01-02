@@ -22,7 +22,7 @@
  * 退出码：全部通过 0，否则 1。
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -433,13 +433,30 @@ async function main() {
         session.configOptions.some((option) => option.id === 'thought_level'),
       JSON.stringify(session?.configOptions?.map((option) => option.id))
     )
-    checkEqual('初始模型是配置里的默认模型', optionValue(session?.configOptions, 'model'), 'fake-model-a')
+    checkEqual('初始模型是配置里的默认模型', optionValue(session?.configOptions, 'model'), 'default::fake-model-a')
     check(
       '模型下拉里有第二个模型可选',
       JSON.stringify(session?.configOptions?.find((option) => option.id === 'model')?.options ?? []).includes(
-        'fake-model-b'
+        'default::fake-model-b'
       )
     )
+
+    /* ---------------- 0. 旧版 v1 配置自动迁移并保留 .bak ---------------- */
+    section('0. v1 配置自动迁移（v2 + config.json.bak）')
+    check('首次读取旧配置后生成 config.json.bak', existsSync(`${configPath}.bak`))
+    let migratedRaw = null
+    try {
+      migratedRaw = JSON.parse(readFileSync(configPath, 'utf8'))
+    } catch {
+      migratedRaw = null
+    }
+    checkEqual('迁移后的 config.json schemaVersion === 2', migratedRaw?.schemaVersion, 2)
+    check('迁移后的 config.json 含 providers 与 defaultModel', Array.isArray(migratedRaw?.providers) && Boolean(migratedRaw?.defaultModel))
+    checkEqual('迁移后默认模型 providerId === "default"', migratedRaw?.defaultModel?.providerId, 'default')
+    checkEqual('迁移后默认模型 modelId === "fake-model-a"', migratedRaw?.defaultModel?.modelId, 'fake-model-a')
+    checkEqual('config.json.bak 保留旧 apiKey', (() => { try { return JSON.parse(readFileSync(`${configPath}.bak`, 'utf8')).apiKey } catch { return null } })(), 'test-key')
+    check('config.json.bak 保留旧 v1 扁平结构（无 providers）', (() => { try { return !('providers' in JSON.parse(readFileSync(`${configPath}.bak`, 'utf8'))) } catch { return false } })())
+
 
     /* ------------------- 2. 先聊一轮，建立可验证的上下文 ------------------- */
     section('2. 建立上下文')
@@ -456,14 +473,14 @@ async function main() {
     /* ------------- 3. 中途切模型：下一轮必须还带着之前的对话 ------------- */
     section('3. 中途切换模型（上下文不能丢）')
     const modelResult = await withTimeout(
-      agent.connection.setSessionConfigOption({ sessionId, configId: 'model', value: 'fake-model-b' }),
+      agent.connection.setSessionConfigOption({ sessionId, configId: 'model', value: 'default::fake-model-b' }),
       15_000,
       'setSessionConfigOption(model)'
     )
     checkEqual(
-      'setSessionConfigOption 返回的 currentValue === fake-model-b',
+      'setSessionConfigOption 返回的 currentValue === default::fake-model-b',
       optionValue(modelResult?.configOptions, 'model'),
-      'fake-model-b'
+      'default::fake-model-b'
     )
     const configUpdate = await waitFor(() => agent.client.ofKind('config_option_update').length > 0, 3000)
     check('收到 config_option_update 通知（渲染层据此刷新下拉）', configUpdate)
@@ -573,7 +590,7 @@ async function main() {
     checkEqual(
       'session/load 后模型仍是切换后的 B',
       optionValue(loaded?.configOptions, 'model'),
-      'fake-model-b'
+      'default::fake-model-b'
     )
     checkEqual(
       'session/load 后模式仍是切换后的 readonly',

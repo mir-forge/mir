@@ -601,8 +601,8 @@ async function main() {
     const configOptions = Array.isArray(session?.configOptions) ? session.configOptions : []
     const modelOption = configOptions.find((option) => option.id === 'model')
     const modelValues = (modelOption?.options ?? []).map((option) => option?.value ?? option?.options?.map((inner) => inner.value))
-    checkEqual('configOptions.model.currentValue === "fake-model"', modelOption?.currentValue, 'fake-model')
-    check('configOptions.model.options 含 fake-model', JSON.stringify(modelValues).includes('fake-model'), `got ${JSON.stringify(modelValues)}`)
+    checkEqual('configOptions.model.currentValue === "default::fake-model"', modelOption?.currentValue, 'default::fake-model')
+    check('configOptions.model.options 含 default::fake-model', JSON.stringify(modelValues).includes('default::fake-model'), `got ${JSON.stringify(modelValues)}`)
 
     const thoughtOption = configOptions.find((option) => option.id === 'thought_level')
     check(
