@@ -24,6 +24,20 @@
 
     <SettingSection :title="t('settingsV2.general.startupSection')">
       <SettingRow
+        setting-id="general.autoLaunch"
+        :label="t('settings.autoLaunch')"
+        :description="t('settings.autoLaunchDesc')"
+        :modified="settings.autoLaunch !== defaults.autoLaunch"
+        resettable
+        @reset="settingsStore.update({ autoLaunch: defaults.autoLaunch })"
+      >
+        <SettingSwitch
+          :model-value="settings.autoLaunch"
+          @update:model-value="(val) => settingsStore.update({ autoLaunch: val })"
+        />
+      </SettingRow>
+
+      <SettingRow
         setting-id="general.startupPage"
         :label="t('settings.startupPage')"
         :description="t('settings.startupPageDesc')"
