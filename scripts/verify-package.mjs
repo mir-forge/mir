@@ -17,9 +17,9 @@
  *   3. 产物名 —— 没显式 artifactName 时 electron-builder 默认名带空格（`MIR 0.3.181.exe`），
  *      既不符合发布资产命名也不符合通道前缀约定；这里直接用 build 配置里的 artifactName
  *      展开出期望文件名，缺一个就红。
- *   4. 内置 PortableGit（GPLv2，目录名沿用 resources/mingit）—— 必须真的被 extraResources
- *      打进 resources/mingit，且随包带 LICENSE.txt；漏打 = 终端 / Agent 没 git 与 bash，
- *      漏许可证 = 法律风险。
+ *   4. 内置 MinGit + 接枝 bash（GPLv2，目录名沿用 resources/mingit）—— 必须真的被
+ *      extraResources 打进 resources/mingit，且随包带 LICENSE.txt；漏打 = 终端 / Agent
+ *      没 git 与 bash，漏许可证 = 法律风险。
  *   5. node-pty conpty —— Windows 的终端走 conpty，conpty.dll / OpenConsole.exe 必须
  *      被 asarUnpack 解到磁盘（在 app.asar 里是起不来的）。
  *
@@ -140,10 +140,10 @@ function checkBuildConfig() {
   if (NSIS.allowToChangeInstallationDirectory !== true) err('build.nsis.allowToChangeInstallationDirectory 必须为 true')
   if (NSIS.deleteAppDataOnUninstall !== false) err('build.nsis.deleteAppDataOnUninstall 必须显式 false（卸载不能删用户数据）')
 
-  // 内置 PortableGit 必须通过 extraResources 进 resources/mingit
+  // 内置 MinGit + 接枝 bash 必须通过 extraResources 进 resources/mingit
   const extra = Array.isArray(WIN.extraResources) ? WIN.extraResources : []
   const hasMingit = extra.some((e) => e && e.from === 'resources/mingit' && e.to === 'mingit')
-  if (!hasMingit) err('build.win.extraResources 缺少 {from: "resources/mingit", to: "mingit"} —— Windows 包不会带内置 PortableGit')
+  if (!hasMingit) err('build.win.extraResources 缺少 {from: "resources/mingit", to: "mingit"} —— Windows 包不会带内置 git / bash')
 }
 
 checkBuildConfig()
@@ -301,14 +301,16 @@ function verifyWinPackage() {
   const res = path.join(unpacked, 'resources')
   if (!existsSync(path.join(res, 'app.asar'))) err('win-unpacked/resources/app.asar 不存在')
 
-  // 内置 PortableGit（GPLv2）：git 与 bash 都必须在，LICENSE.txt 必须随包
+  // 内置 MinGit + 接枝 bash（GPLv2）：git / bash / coreutils / HTTPS 都必须在，LICENSE.txt 必须随包
   const mingit = path.join(res, 'mingit')
   const mingitRequired = [
-    ['bin/bash.exe', 'Git Bash 启动器（内置终端与 Agent bash 工具都靠它）'],
+    ['bin/bash.exe', 'Git Bash 启动器（内置终端与 Agent bash 工具都靠它；接枝自 PortableGit）'],
     ['cmd/git.exe', 'git 启动器（git --version / 子命令分发）'],
     ['ucrt64/bin/git.exe', 'git 本体'],
-    ['usr/bin/sh.exe', 'MSYS2 sh'],
-    ['etc/gitconfig', 'Git for Windows 系统级配置'],
+    ['ucrt64/bin/libcurl-4.dll', 'HTTPS 传输（git 动态加载 libcurl）'],
+    ['usr/bin/ls.exe', 'coreutils（终端 / Agent bash 的基本命令）'],
+    ['usr/bin/sh.exe', 'MSYS2 sh（bash 的 sh 别名）'],
+    ['etc/gitconfig', 'Git for Windows 系统级配置（已删 [credential]/[include]）'],
     ['LICENSE.txt', 'GPLv2 许可证全文（合规要求）']
   ]
   if (!existsSync(mingit)) {

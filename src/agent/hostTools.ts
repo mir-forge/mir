@@ -90,7 +90,7 @@ export interface HostBashResult {
  *
  * POSIX：`/bin/bash -lc`（与原实现一致）。
  * Windows：`/bin/bash` 不存在 —— 用内置 Git Bash（主进程透传的 MIR_BUNDLED_BASH，
- * 即 PortableGit 的 bin/bash.exe，启动器会自己设好 MSYSTEM/PATH）；没有内置包时退回
+ * 即内置 git 的 bin/bash.exe，启动器会自己设好 MSYSTEM/PATH）；没有内置包时退回
  * PATH 上的 `bash`（用户自装 Git Bash 也能跑）。
  */
 function resolveHostBashShell(): { command: string; args: string[] } {

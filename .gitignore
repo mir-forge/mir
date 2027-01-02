@@ -33,7 +33,8 @@ ria-runs/
 # 与主仓无关的插件产物（~66MB，本地生成，不入库）
 mir-wiki/
 
-# Windows 打包内置 MinGit（scripts/fetch-mingit.mjs 按需下载解压，~123MB 二进制不入库）
+# Windows 打包内置 git（MinGit + 接枝 bash，scripts/fetch-mingit.mjs 按需下载解压，~73MB 二进制不入库）
 resources/mingit/
 resources/mingit.tmp-*/
+resources/mingit.graft-*/
 .mingit-cache/

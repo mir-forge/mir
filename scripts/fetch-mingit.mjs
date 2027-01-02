@@ -1,38 +1,43 @@
 #!/usr/bin/env node
 /**
- * 下载 Git for Windows 的 **PortableGit**、校验 sha256、解压、裁剪，落到 `resources/mingit`。
+ * 拉取 Git for Windows 的 **MinGit** + 从同版本 PortableGit 接枝 bash，校验 sha256、解压、裁剪，
+ * 落到 `resources/mingit`（Windows 打包内置 git + bash + coreutils）。
  *
- * 为什么是 PortableGit 而不是 MinGit：官方 MinGit zip 里**没有 bash.exe**（只有
- * `usr/bin/sh.exe` = dash），而 Agent 的 bash 工具（pi 的 createBashToolDefinition）
- * 需要真 bash；PortableGit 带 `bin/bash.exe`（Git Bash 启动器）+ coreutils。
- * 目录名保留 `resources/mingit`（package.json extraResources / verify / shellPaths 的契约）。
+ * 为什么是「MinGit + 接枝」而不是 PortableGit（上一版）或纯 MinGit：
+ *   - 纯 MinGit（122MB）**没有 `bin/bash.exe`**（整个 `bin/` 目录都不存在），而 pi 的 bash 工具
+ *     需要真 bash（`shellPath` 认 `bash.exe` 这个名字，且需要启动器设好 MSYSTEM/PATH）；
+ *   - PortableGit 齐全但太大（裁剪后仍有 333.5MB，用户已否决）；
+ *   - 所以：MinGit 作底（git + coreutils + MSYS2 运行时）+ 从同版本 PortableGit 归档里只取
+ *     2 个小文件（`bin/bash.exe` 44KB 启动器、`usr/bin/bash.exe` 2.4MB 本体），再裁掉
+ *     credential manager 整套、文档与 .docx 工具 → 约 71MB。
  *
  * 设计取舍：
- *   - **二进制不入库**：解压裁剪后 ~350MB / 6700 文件，仓库只保留脚本 + lock
- *     （`scripts/mingit.lock.json`：版本 / URL / sha256 / 期望布局）；
- *   - **下载即校验**：先按 lock 的 sha256 + size 校验归档，再解压；
- *   - **裁剪**：解压后按 `scripts/lib/mingit-prune.mjs` 删文档 / Tcl-Tk / git-gui / vim 帮助
- *     等无用项（规则保守，见该文件），裁剪完再核对 requiredPaths，防止把 git / bash 剪坏；
+ *   - **二进制不入库**：仓库只保留脚本 + `scripts/mingit.lock.json`（两个归档的来源 / sha256 /
+ *     大小 / 接枝文件清单 + 各自 sha256 / 期望布局）；
+ *   - **下载即校验**：base 与 graft 两个归档都先按 lock 的 sha256 + size 校验，再解压；
+ *   - **接枝后逐个校验 sha256**：从 PortableGit 里拷出来的每个文件都按 lock 里记录的 sha256 核对；
+ *   - **裁剪**：按 `scripts/lib/mingit-prune.mjs`（删 GCM 整套 + 文档 + 编辑 etc/gitconfig），
+ *     裁剪后再核对 requiredPaths，防止把 git / bash 剪坏；
  *   - **原子替换**：先解到 `resources/mingit.tmp-<pid>`，校验通过后再替换目标目录；
  *   - **GPLv2 合规**：官方归档自带 `LICENSE.txt`（强制校验存在），脚本另写
- *     `MIR-MINGIT-NOTICE.md`（版本 / 来源 / 源码获取链接 / 校验值 / 裁剪说明）。
+ *     `MIR-MINGIT-NOTICE.md`（版本 / 两个来源 / 源码获取链接 / 校验值 / 接枝与裁剪说明）。
  *
  * 解压器：
- *   - Windows：直接跑 PortableGit 自解压包（`-y -o<dir>`），不需要装 7-Zip；
- *   - macOS / Linux：需要本机有 `7zz` / `7z` / `7za`（CI 只在 windows-latest 打包，
- *     所以这不是运行时依赖）；本机验证时可以用 `MIR_MINGIT_7Z="npx -y 7z-wasm"`
- *     之类的覆盖指定解压命令。
+ *   - base（zip）：`scripts/lib/zip.mjs`（零依赖，跨平台）；
+ *   - graft（PortableGit `*.7z.exe` 自解压包）：Windows 上直接跑 `-y -o<dir>`（不需要装 7-Zip）；
+ *     macOS / Linux 上需要本机有 `7zz` / `7z` / `7za`，本机验证可用 `MIR_MINGIT_7Z="npx -y 7z-wasm"`
+ *     覆盖解压命令（CI 只在 windows-latest 打包，所以这不是运行时依赖）。
  *
  * 用法：
- *   node scripts/fetch-mingit.mjs                  # 需要时下载 + 解压 + 裁剪（已就位则跳过）
- *   node scripts/fetch-mingit.mjs --force          # 强制重新解压
- *   node scripts/fetch-mingit.mjs --no-prune       # 解压但不裁剪（调试裁剪规则用）
- *   node scripts/fetch-mingit.mjs --verify-only    # 只校验已安装目录的 requiredPaths
- *   node scripts/fetch-mingit.mjs --prune-only     # 只对已解压目录（--dest 或默认目标）应用裁剪
- *   node scripts/fetch-mingit.mjs --print-paths    # 打印关键可执行文件路径后退出
- *   node scripts/fetch-mingit.mjs --archive <file> # 用本地归档（不下载，仍校验 sha256）
- *   node scripts/fetch-mingit.mjs --dest <dir>     # 换目标目录（默认 lock.dest）
- *   node scripts/fetch-mingit.mjs --asset <key>    # 换 lock.assets 里的资产（默认 win32-x64）
+ *   node scripts/fetch-mingit.mjs                    # 需要时下载 + 解压 + 接枝 + 裁剪（已就位则跳过）
+ *   node scripts/fetch-mingit.mjs --force            # 强制重来
+ *   node scripts/fetch-mingit.mjs --no-prune         # 解压 + 接枝但不裁剪（调试裁剪规则用）
+ *   node scripts/fetch-mingit.mjs --verify-only      # 只校验已安装目录的 requiredPaths
+ *   node scripts/fetch-mingit.mjs --prune-only       # 只对已解压目录（--dest 或默认目标）应用裁剪
+ *   node scripts/fetch-mingit.mjs --print-paths      # 打印关键可执行文件路径后退出
+ *   node scripts/fetch-mingit.mjs --archive <zip> --graft-archive <7z.exe>   # 用本地归档（不下载，仍校验）
+ *   node scripts/fetch-mingit.mjs --dest <dir>       # 换目标目录（默认 lock.dest）
+ *   node scripts/fetch-mingit.mjs --asset <key>      # 换 lock.assets 里的资产（默认 win32-x64）
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -54,6 +59,7 @@ const opts = {
   pruneOnly: false,
   noPrune: false,
   archive: null,
+  graftArchive: null,
   dest: null,
   asset: 'win32-x64'
 }
@@ -65,6 +71,7 @@ for (let i = 2; i < process.argv.length; i += 1) {
   else if (arg === '--prune-only') opts.pruneOnly = true
   else if (arg === '--no-prune') opts.noPrune = true
   else if (arg === '--archive') opts.archive = process.argv[++i]
+  else if (arg === '--graft-archive') opts.graftArchive = process.argv[++i]
   else if (arg === '--dest') opts.dest = process.argv[++i]
   else if (arg === '--asset') opts.asset = process.argv[++i]
   else {
@@ -93,6 +100,12 @@ const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'))
 const asset = lock.assets?.[opts.asset]
 if (!asset) {
   console.error(`[mingit] lock 里没有资产 ${opts.asset}（可选：${Object.keys(lock.assets || {}).join(', ')}）`)
+  process.exit(1)
+}
+const base = asset.base
+const graft = asset.graft
+if (!base || !graft) {
+  console.error('[mingit] lock v2 需要 asset.base 与 asset.graft（MinGit + PortableGit 接枝）')
   process.exit(1)
 }
 const destDir = path.resolve(ROOT, opts.dest ?? lock.dest)
@@ -171,38 +184,43 @@ if (opts.verifyOnly) {
 
 // --- 是否已就位 -----------------------------------------------------------------
 const stamp = readStamp()
-const alreadyInstalled = stamp?.sha256 === asset.sha256
+const alreadyInstalled = stamp?.baseSha256 === base.sha256
+  && stamp?.graftSha256 === graft.sha256
   && asset.requiredPaths.every((rel) => existsSync(path.join(destDir, rel)))
 if (alreadyInstalled && !opts.force) {
-  log(`already installed: ${displayPath(destDir)} (${lock.version}, sha256 ${asset.sha256.slice(0, 12)}…)`)
+  log(
+    `already installed: ${displayPath(destDir)} (${lock.version}, base ${base.sha256.slice(0, 12)}…, graft ${graft.sha256.slice(0, 12)}…)`
+  )
   checkLayout(destDir)
   printPaths()
   process.exit(0)
 }
 
 // --- 归档：本地 / 缓存 / 下载 -----------------------------------------------------
-function verifyArchive(filePath) {
-  if (!existsSync(filePath)) throw new Error(`archive not found: ${filePath}`)
+function verifyArchive(filePath, source, label) {
+  if (!existsSync(filePath)) throw new Error(`${label} archive not found: ${filePath}`)
   const size = statSync(filePath).size
-  if (asset.size && size !== asset.size) {
-    throw new Error(`archive size mismatch for ${path.basename(filePath)}: got ${size}, expected ${asset.size}`)
+  if (source.size && size !== source.size) {
+    throw new Error(`${label} archive size mismatch for ${path.basename(filePath)}: got ${size}, expected ${source.size}`)
   }
   const actual = sha256File(filePath)
-  if (actual !== asset.sha256) {
-    throw new Error(`archive sha256 mismatch for ${path.basename(filePath)}:\n  got      ${actual}\n  expected ${asset.sha256}`)
+  if (actual !== source.sha256) {
+    throw new Error(
+      `${label} archive sha256 mismatch for ${path.basename(filePath)}:\n  got      ${actual}\n  expected ${source.sha256}`
+    )
   }
 }
 
-async function downloadArchive(targetPath) {
+async function downloadArchive(source, targetPath, label) {
   mkdirSync(path.dirname(targetPath), { recursive: true })
   const tmpPath = `${targetPath}.part`
   rmSync(tmpPath, { force: true })
-  log(`downloading ${asset.url}`)
+  log(`downloading ${label}: ${source.url}`)
   let lastLogged = 0
   try {
-    const res = await fetch(asset.url, { redirect: 'follow' })
+    const res = await fetch(source.url, { redirect: 'follow' })
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} ${res.statusText}`)
-    const total = Number(res.headers.get('content-length') || asset.size || 0)
+    const total = Number(res.headers.get('content-length') || source.size || 0)
     let received = 0
     const body = Readable.fromWeb(res.body)
     body.on('data', (chunk) => {
@@ -210,42 +228,36 @@ async function downloadArchive(targetPath) {
       const now = Date.now()
       if (total && now - lastLogged > 3000) {
         lastLogged = now
-        log(`  ${(received / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MB`)
+        log(`  ${label} ${(received / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MB`)
       }
     })
     await pipeline(body, createWriteStream(tmpPath))
     renameSync(tmpPath, targetPath)
-    log(`downloaded ${(statSync(targetPath).size / 1024 / 1024).toFixed(1)} MB`)
+    log(`downloaded ${label}: ${(statSync(targetPath).size / 1024 / 1024).toFixed(1)} MB`)
   } catch (e) {
     rmSync(tmpPath, { force: true })
     throw e
   }
 }
 
-let archivePath
-if (opts.archive) {
-  archivePath = path.resolve(process.cwd(), opts.archive)
-  log(`using local archive ${archivePath}`)
-} else {
-  archivePath = path.join(cacheDir, asset.file)
-  if (existsSync(archivePath)) {
-    log(`using cached archive ${displayPath(archivePath)}`)
+/** 定位某个归档：显式本地路径 → 缓存 → 下载（下载后统一走 verifyArchive 校验）。 */
+async function resolveArchive(source, overridePath, label) {
+  let archivePath
+  if (overridePath) {
+    archivePath = path.resolve(process.cwd(), overridePath)
+    log(`using local ${label} archive ${archivePath}`)
   } else {
-    try {
-      await downloadArchive(archivePath)
-    } catch (e) {
-      console.error(`::error::download failed: ${e.message}`)
-      process.exit(1)
+    archivePath = path.join(cacheDir, source.file)
+    if (existsSync(archivePath)) {
+      log(`using cached ${label} archive ${displayPath(archivePath)}`)
+    } else {
+      await downloadArchive(source, archivePath, label)
     }
   }
+  verifyArchive(archivePath, source, label)
+  log(`${label} sha256 ok: ${source.sha256.slice(0, 16)}…`)
+  return archivePath
 }
-try {
-  verifyArchive(archivePath)
-} catch (e) {
-  console.error(`::error::${e.message}`)
-  process.exit(1)
-}
-log(`sha256 ok: ${asset.sha256.slice(0, 16)}…`)
 
 // --- 解压 ----------------------------------------------------------------------
 /** 找到可用的 7z 命令行（`MIR_MINGIT_7Z` 可覆盖，供本机非 Windows 验证用）。 */
@@ -259,42 +271,84 @@ function resolve7zCommand() {
   return null
 }
 
-function extractArchive(file, targetDir) {
-  if (asset.archive === 'zip') {
-    const zip = openZip(file)
-    const { files } = zip.extractTo(targetDir, { strip: asset.strip ?? 0 })
-    log(`extracted ${files} files (zip)`)
-    return
-  }
-  if (asset.archive !== '7z-sfx') throw new Error(`unsupported archive kind: ${asset.archive}`)
+function extractBaseZip(file, targetDir) {
+  const zip = openZip(file)
+  const { files } = zip.extractTo(targetDir, { strip: base.strip ?? 0 })
+  log(`extracted base: ${files} files (zip)`)
+}
 
-  // Windows：PortableGit 的 *.7z.exe 是 7z 自解压包，可直接 `-y -o<dir>` 静默解压。
-  // 没有覆盖指定时优先走这条（CI 的 windows-latest 不需要装 7-Zip）。
+/**
+ * 解压 PortableGit 的 7z 自解压包到 targetDir（只为取 graft 文件）。
+ * Windows：直接跑自解压 exe（`-y -o<dir>`），不需要 7-Zip；其他平台用 7z 命令行。
+ */
+function extractGraftArchive(file, targetDir) {
+  if (graft.archive !== '7z-sfx') throw new Error(`unsupported graft archive kind: ${graft.archive}`)
   if (process.platform === 'win32' && !process.env.MIR_MINGIT_7Z) {
     const r = spawnSync(file, ['-y', `-o${targetDir}`], { stdio: 'inherit' })
     if (r.status !== 0) throw new Error(`${path.basename(file)} self-extract failed with status ${r.status}`)
-    log('extracted (7z-sfx self-extractor)')
+    // 有些 7z SFX 桩会先返回再在后台解压：等第一个 graft 文件落盘（最多 30s），
+    // 避免紧接着的 applyGraft 因为竞态报「graft file missing in archive」。
+    const probe = path.join(targetDir, graft.files[0].path)
+    const deadline = Date.now() + 30_000
+    while (!existsSync(probe) && Date.now() < deadline) {
+      spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 250)'])
+    }
+    log('extracted graft archive (7z-sfx self-extractor)')
     return
   }
   const cmd = resolve7zCommand()
   if (!cmd) {
     throw new Error(
-      '解压 7z-sfx 需要 7z/7za/7zz（Windows 上可直接跑自解压 exe，无需 7z）。' +
+      '解压 graft 的 7z-sfx 需要 7z/7za/7zz（Windows 上可直接跑自解压 exe，无需 7z）。' +
         '非 Windows 本机可设置 MIR_MINGIT_7Z（如 "npx -y 7z-wasm"）来指定解压命令。'
     )
   }
   const r = spawnSync(cmd[0], [...cmd.slice(1), 'x', '-y', `-o${targetDir}`, file], { stdio: 'inherit' })
   if (r.error) throw new Error(`cannot run ${cmd.join(' ')}: ${r.error.message}`)
   if (r.status !== 0) throw new Error(`${cmd.join(' ')} failed with status ${r.status}`)
-  log(`extracted (${cmd.join(' ')})`)
+  log(`extracted graft archive (${cmd.join(' ')})`)
+}
+
+/** 从解压出来的 PortableGit 里按 lock 清单拷 graft 文件进 MinGit 树，并逐个校验 sha256。 */
+function applyGraft(graftRootDir, targetDir) {
+  for (const item of graft.files) {
+    const src = path.join(graftRootDir, item.path)
+    if (!existsSync(src)) throw new Error(`graft file missing in archive: ${item.path}`)
+    const actual = sha256File(src)
+    if (item.sha256 && actual !== item.sha256) {
+      throw new Error(`graft file sha256 mismatch for ${item.path}:\n  got      ${actual}\n  expected ${item.sha256}`)
+    }
+    const dst = path.join(targetDir, item.path)
+    mkdirSync(path.dirname(dst), { recursive: true })
+    writeFileSync(dst, readFileSync(src))
+    log(`grafted ${item.path} (${(statSync(dst).size / 1024).toFixed(1)} KB)`)
+  }
+}
+
+// --- 主流程 --------------------------------------------------------------------
+let basePath
+let graftPath
+try {
+  basePath = await resolveArchive(base, opts.archive, 'base')
+  graftPath = await resolveArchive(graft, opts.graftArchive, 'graft')
+} catch (e) {
+  console.error(`::error::${e.message}`)
+  process.exit(1)
 }
 
 const tmpDir = `${destDir}.tmp-${process.pid}`
+const graftTmpDir = `${destDir}.graft-${process.pid}`
 rmSync(tmpDir, { recursive: true, force: true })
+rmSync(graftTmpDir, { recursive: true, force: true })
 mkdirSync(tmpDir, { recursive: true })
+mkdirSync(graftTmpDir, { recursive: true })
 let pruneSummary = null
 try {
-  extractArchive(archivePath, tmpDir)
+  extractBaseZip(basePath, tmpDir)
+
+  extractGraftArchive(graftPath, graftTmpDir)
+  applyGraft(graftTmpDir, tmpDir)
+  rmSync(graftTmpDir, { recursive: true, force: true })
 
   if (shouldPrune()) {
     const result = pruneTree(tmpDir)
@@ -302,7 +356,8 @@ try {
       removedFiles: result.removedFiles,
       removedBytes: result.removedBytes,
       keptBytes: result.after.bytes,
-      keptFiles: result.after.files
+      keptFiles: result.after.files,
+      droppedSections: result.configEdits?.droppedSections ?? []
     }
     console.log(formatPruneReport(result))
   } else {
@@ -312,37 +367,54 @@ try {
   const { missingRequired } = checkLayout(tmpDir, { quiet: true })
   if (missingRequired.length) {
     throw new Error(
-      `解压后缺少必要文件：${missingRequired.join(', ')}（归档布局变了，或裁剪规则剪过头了 —— 核对 scripts/mingit.lock.json / scripts/lib/mingit-prune.mjs）`
+      `解压/接枝后缺少必要文件：${missingRequired.join(', ')}（归档布局变了，或裁剪规则剪过头了 —— 核对 scripts/mingit.lock.json / scripts/lib/mingit-prune.mjs）`
     )
   }
 
   // 写入 GPLv2 说明文件（LICENSE.txt 由官方归档自带，已在 requiredPaths 里强制校验）
   const licensePath = path.join(tmpDir, 'LICENSE.txt')
   const kept = measureTree(tmpDir)
+  const graftLines = graft.files.map(
+    (f) => `  - \`${f.path}\` — ${f.why} (sha256 ${f.sha256.slice(0, 16)}…)`
+  )
   const notice = [
-    '# Bundled component: Git for Windows PortableGit',
+    '# Bundled component: Git for Windows MinGit (+ bash grafted from PortableGit)',
     '',
-    `- Component : ${lock.component} (${asset.file})`,
+    `- Component : ${lock.component} (${base.file} + ${graft.file})`,
     `- Version   : ${lock.version} (Git for Windows release ${lock.releaseTag})`,
     `- Upstream  : ${lock.source}`,
     `- License   : ${lock.license} — full text in LICENSE.txt (${existsSync(licensePath) ? `${statSync(licensePath).size} bytes, sha256 ${sha256File(licensePath).slice(0, 16)}…` : 'MISSING'})`,
-    `- Archive   : ${asset.url}`,
-    `- Archive sha256 : ${asset.sha256}`,
-    `- Bundled size : ${(kept.bytes / 1024 / 1024).toFixed(1)} MB / ${kept.files} files` +
+    `- Base archive  : ${base.url}`,
+    `- Base sha256   : ${base.sha256}`,
+    `- Graft archive : ${graft.url}`,
+    `- Graft sha256  : ${graft.sha256}`,
+    `- Bundled size  : ${(kept.bytes / 1024 / 1024).toFixed(1)} MB / ${kept.files} files` +
       (pruneSummary
-        ? ` (trimmed from ${((kept.bytes + pruneSummary.removedBytes) / 1024 / 1024).toFixed(1)} MB by removing docs, git-gui/gitk + Tcl/Tk, vim help/translations, file(1) magic)`
+        ? ` (trimmed from ${((kept.bytes + pruneSummary.removedBytes) / 1024 / 1024).toFixed(1)} MB by removing the Git Credential Manager stack, docs and the mingw64 shim)`
         : ''),
+    '',
+    '## Grafted files (from the same Git for Windows release, unmodified)',
+    '',
+    ...graftLines,
+    '',
+    '## Local modifications',
+    '',
+    '- Removed the Git Credential Manager stack (git-credential-manager.exe, libSkiaSharp.dll,',
+    '  av_libglesv2.dll, libHarfBuzzSharp.dll, msalruntime.dll, git-credential-helper-selector.exe)',
+    '  the docs under ucrt64/doc + ucrt64/share/doc, the mingw64/ shim and the .docx helpers',
+    '  (docx2txt / docx-strip-pii, whose astextplain wrapper needs the 10MB file(1) magic db).',
+    '- Edited etc/gitconfig: dropped the [credential], [include] and [diff "astextplain"] sections',
+    '  (they referenced the removed credential manager / an external Git install / a missing script).',
+    '- No binary was modified.',
     '',
     '## Source offer',
     '',
-    'MIR ships this PortableGit build **unmodified** (only unused documentation, git-gui/gitk + Tcl/Tk,',
-    'vim help/translations and the file(1) magic database are removed). Corresponding source code is',
-    'available from upstream:',
+    'Corresponding source code is available from upstream:',
     '',
     `- Git for Windows source at this release: ${lock.sourceTag}`,
     `- Git for Windows build scripts: ${lock.buildScripts}`,
     '',
-    'The binaries here are extracted verbatim from the official Git for Windows release archive',
+    'The binaries here are extracted verbatim from the official Git for Windows release archives',
     'by `scripts/fetch-mingit.mjs` (lock file: `scripts/mingit.lock.json`).',
     ''
   ].join('\n')
@@ -353,11 +425,14 @@ try {
       {
         component: lock.component,
         version: lock.version,
-        file: asset.file,
-        url: asset.url,
-        sha256: asset.sha256,
+        baseFile: base.file,
+        baseSha256: base.sha256,
+        graftFile: graft.file,
+        graftSha256: graft.sha256,
+        graftedFiles: graft.files.map((f) => f.path),
         pruned: Boolean(pruneSummary),
         pruneRemovedBytes: pruneSummary?.removedBytes ?? 0,
+        droppedConfigSections: pruneSummary?.droppedSections ?? [],
         fetchedAt: new Date().toISOString()
       },
       null,
@@ -371,6 +446,7 @@ try {
   renameSync(tmpDir, destDir)
 } catch (e) {
   rmSync(tmpDir, { recursive: true, force: true })
+  rmSync(graftTmpDir, { recursive: true, force: true })
   console.error(`::error::fetch-mingit failed: ${e.message}`)
   process.exit(1)
 }

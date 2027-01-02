@@ -134,7 +134,7 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
   if (env.ELECTRON_RUN_AS_NODE === '1') {
     env.NODE_PATH = buildAugmentedNodePath(env.NODE_PATH)
   }
-  // Windows：把内置 Git Bash（PortableGit 的 bin/bash.exe）路径透传给 agent 子进程。
+  // Windows：把内置 Git Bash（内置 git 的 bin/bash.exe，接枝自 PortableGit）路径透传给 agent 子进程。
   // agent 进程是 ELECTRON_RUN_AS_NODE=1 的纯 Node，没有 electron app、拿不到 resourcesPath，
   // 只能由主进程解析好再传（pi 的 createBashToolDefinition({ shellPath }) 会用它）。
   if (process.platform === 'win32') {

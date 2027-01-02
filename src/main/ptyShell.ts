@@ -25,7 +25,7 @@ export interface ResolvePtyShellInput {
   platform: NodeJS.Platform
   /** 用户在设置里配的自定义 shell 路径（settings.terminalShell） */
   userShell?: string
-  /** 内置 PortableGit 的 bash / sh（缺包时为 null） */
+  /** 内置 git（MinGit + 接枝 bash）的 bash / sh（缺包时为 null） */
   bundledShell?: BundledMingitShell | null
   /** POSIX 默认 shell：process.env.SHELL */
   envShell?: string
@@ -99,7 +99,7 @@ export function resolvePtyShell(input: ResolvePtyShellInput): PtyShellChoice {
 export interface BuildPtyEnvInput {
   platform: NodeJS.Platform
   baseEnv: NodeJS.ProcessEnv
-  /** 内置 PortableGit 路径（缺包时为 null） */
+  /** 内置 git（MinGit + 接枝 bash）路径（缺包时为 null） */
   bundled?: BundledMingitPaths | null
 }
 
@@ -143,7 +143,7 @@ export function buildPtyEnv(input: BuildPtyEnvInput): Record<string, string> {
 
   const bundled = input.bundled
   if (bundled?.present) {
-    // 这一版 PortableGit 的 MINGW 前缀是 ucrt64（/etc/msystem.d/UCRT64）。
+    // 这一版 Git for Windows（MinGit/PortableGit 同源）的 MINGW 前缀是 ucrt64（/etc/msystem.d/UCRT64）。
     // 不指定 MSYSTEM 时 /etc/msystem 会默认成 MSYS，/etc/profile 就不会把 /ucrt64/bin 放进 PATH。
     if (!env.MSYSTEM) env.MSYSTEM = 'UCRT64'
     // 让（可能存在的）/etc/profile 不要 cd 到 $HOME，保留用户点的目录。

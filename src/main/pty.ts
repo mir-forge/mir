@@ -130,7 +130,7 @@ function teardownPty(proc: IPty): void {
 }
 
 /**
- * 内置 PortableGit（Windows 打包版才带）。拿不到就是 null —— 终端回退到 PowerShell / cmd，
+ * 内置 git + bash（MinGit + 接枝 bash，Windows 打包版才带）。拿不到就是 null —— 终端回退到 PowerShell / cmd，
  * POSIX 侧完全不看它。
  */
 function resolveBundledGit(): BundledMingitPaths | null {

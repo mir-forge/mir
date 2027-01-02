@@ -515,7 +515,7 @@ async function runSearchFiles(
  * 优先登录 shell（PATH 和用户终端一致）；没有 bash 的极简环境退回 POSIX sh。
  *
  * Windows：`/bin/bash` 不存在 —— 优先用内置 Git Bash（主进程透传的 MIR_BUNDLED_BASH，
- * 即 PortableGit 的 bin/bash.exe）；没有内置包时退回 PowerShell（bash 语法在 PS 下不一定
+ * 即内置 git 的 bin/bash.exe）；没有内置包时退回 PowerShell（bash 语法在 PS 下不一定
  * 成立，但比直接 ENOENT 好，且属于「没装内置包」的降级路径）。
  */
 function resolveShell(command: string): { command: string; args: string[] } {

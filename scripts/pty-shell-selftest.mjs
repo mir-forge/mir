@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 内置终端 shell 选择 / 环境构造 / 内置 PortableGit 路径解析的纯逻辑自测。
+ * 内置终端 shell 选择 / 环境构造 / 内置 git（MinGit + 接枝 bash）路径解析的纯逻辑自测。
  *
  * 为什么需要它：`src/main/pty.ts` 的 Windows 分支（内置 Git Bash → PowerShell → cmd、
  * ConPTY 参数、env 里的 MSYSTEM / PATH / 不设 LC_*）在 macOS 上永远跑不到 ——
@@ -227,7 +227,7 @@ eq(
   [undefined, undefined, undefined],
   'win32：不设 LC_ALL / LANG / LC_CTYPE（MSYS2 没有 en_US.UTF-8 locale）'
 )
-eq(winEnv.MSYSTEM, 'UCRT64', 'win32：MSYSTEM=UCRT64（这一版 PortableGit 的 MINGW 前缀是 ucrt64）')
+eq(winEnv.MSYSTEM, 'UCRT64', 'win32：MSYSTEM=UCRT64（这一版 Git for Windows 的 MINGW 前缀是 ucrt64）')
 eq(winEnv.CHERE_INVOKING, '1', 'win32：CHERE_INVOKING=1（别 cd 到 $HOME，保留用户目录）')
 eq(winEnv.TERM, 'xterm-256color', 'win32：TERM 补齐（ConPTY 下 node-pty 不会自动设）')
 eq(
@@ -279,7 +279,7 @@ eq(ptyShell.windowsShellArgs('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\po
 eq(ptyShell.windowsShellArgs('pwsh.exe'), ['-NoLogo'], 'pwsh.exe → -NoLogo')
 eq(ptyShell.windowsShellArgs('C:\\Windows\\System32\\cmd.exe'), [], 'cmd.exe → 无参数（-l 在 cmd 上非法）')
 
-console.log('— 6. shellPaths：内置 PortableGit 路径解析 —')
+console.log('— 6. shellPaths：内置 git（MinGit + 接枝 bash）路径解析 —')
 const fakeResources = path.join(tmpDir, 'resources')
 const mingit = path.join(fakeResources, 'mingit')
 fs.mkdirSync(path.join(mingit, 'bin'), { recursive: true })

@@ -1,5 +1,5 @@
 /**
- * Windows 内置 Git（PortableGit）路径解析 —— E 块的共享契约，
+ * Windows 内置 Git（MinGit + 从 PortableGit 接枝 bash）路径解析 —— E 块的共享契约，
  * 供 C（终端 shell，src/main/pty.ts）与 D（Agent shell，src/agent/piEngine.ts）消费。
  *
  * 布局：
@@ -7,7 +7,9 @@
  *     `build.win.extraResources: [{ from: "resources/mingit", to: "mingit" }]`）；
  *   - 开发态：仓库里的 `resources/mingit`（执行 `node scripts/fetch-mingit.mjs` 后才有）。
  *
- * 载荷是 **PortableGit**（不是 MinGit：MinGit 没有 bash.exe）。关键路径：
+ * 载荷是 **MinGit + 接枝 bash**（MinGit 本身没有 `bin/bash.exe`，`bin/bash.exe` 与
+ * `usr/bin/bash.exe` 是从同版本 PortableGit 归档里接枝进来的，见 scripts/mingit.lock.json）。
+ * 关键路径：
  *   - `bin/bash.exe`  —— Git Bash 启动器（compat-bash：自己设好 MSYSTEM / PATH 再 exec
  *                        `usr/bin/bash.exe`）；pi 的 bash 工具、MIR 内置终端都用它；
  *   - `cmd/git.exe`   —— git 启动器（转发到 `ucrt64/bin/git.exe`）；
@@ -28,7 +30,7 @@ export const MINGIT_DIR_NAME = 'mingit'
  */
 export const MIR_BUNDLED_BASH_ENV = 'MIR_BUNDLED_BASH'
 
-/** PortableGit 相对自身根目录的关键路径。 */
+/** 内置 git 相对自身根目录的关键路径（MinGit 布局 + 接枝的 bin/）。 */
 export const MINGIT_RELATIVE_PATHS = {
   bash: path.join('bin', 'bash.exe'),
   binSh: path.join('bin', 'sh.exe'),
@@ -44,7 +46,7 @@ export interface BundledMingitPaths {
   root: string
   /** 目录是否存在。 */
   present: boolean
-  /** Git Bash 启动器（`bin/bash.exe`）—— 有它才说明载荷是 PortableGit 且 bash 可用。 */
+  /** Git Bash 启动器（`bin/bash.exe`）—— 有它才说明 bash 接枝成功、内置 shell 可用。 */
   bash: string | null
   /** MSYS2 sh（`usr/bin/sh.exe`），bash 缺失时的次选 shell。 */
   sh: string | null
@@ -60,7 +62,7 @@ export interface BundledMingitPaths {
 export interface BundledMingitShell {
   /** 可直接作为 shell 启动的可执行文件绝对路径。 */
   path: string
-  /** 用的是哪个 shell：PortableGit 布局的 bash，还是 MSYS2 的 sh。 */
+  /** 用的是哪个 shell：Git Bash 启动器（bash），还是 MSYS2 的 sh。 */
   kind: 'bash' | 'sh'
 }
 
@@ -79,7 +81,7 @@ function firstExisting(...candidates: string[]): string | null {
 }
 
 /**
- * 解析内置 PortableGit 的各个可执行文件路径。
+ * 解析内置 git（MinGit + 接枝 bash）的各个可执行文件路径。
  * @param resourcesDir 通常是 `process.resourcesPath`（打包版）或 `<仓库>/resources`（开发态）。
  */
 export function resolveBundledMingit(resourcesDir: string): BundledMingitPaths {
@@ -108,7 +110,7 @@ export function bundledMingitShell(paths: BundledMingitPaths): BundledMingitShel
   return null
 }
 
-/** 解析内置 PortableGit 提供的 POSIX shell；返回 null 表示包里没带可用 shell。 */
+/** 解析内置 git 提供的 POSIX shell；返回 null 表示包里没带可用 shell。 */
 export function resolveBundledMingitShell(resourcesDir: string): BundledMingitShell | null {
   return bundledMingitShell(resolveBundledMingit(resourcesDir))
 }
@@ -122,7 +124,7 @@ export function bundledMingitResourcesDirs(ctx: AppPathContext): string[] {
 }
 
 /**
- * 在 Electron 主进程里解析内置 PortableGit（打包版看 `process.resourcesPath`，
+ * 在 Electron 主进程里解析内置 git（打包版看 `process.resourcesPath`，
  * 开发态看 `<appPath>/resources`）。两处都没有就返回 null。
  */
 export function resolveBundledMingitInApp(ctx: AppPathContext): BundledMingitPaths | null {

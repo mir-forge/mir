@@ -1,6 +1,6 @@
 {
-  "schemaVersion": 1,
-  "component": "portablegit",
+  "schemaVersion": 2,
+  "component": "mingit",
   "dirName": "mingit",
   "version": "2.56.1.2",
   "releaseTag": "v2.56.1.windows.2",
@@ -10,25 +10,48 @@
   "buildScripts": "https://github.com/git-for-windows/build-extra",
   "dest": "resources/mingit",
   "cacheDir": ".mingit-cache",
-  "notes": "载荷是 PortableGit（不是 MinGit）：官方 MinGit zip 里没有 bin/bash.exe，只有 usr/bin/sh.exe(dash)，而 pi 的 bash 工具需要真 bash。目录名保留 resources/mingit（与 extraResources / verify / shellPaths 的历史契约一致）。解压后用 scripts/lib/mingit-prune.mjs 裁剪（444MB → 约 350MB）。",
+  "notes": "载荷 = MinGit（git + coreutils + MSYS2 运行时，122MB）+ 从同版本 PortableGit 归档里接枝 2 个小文件（bin/bash.exe 启动器 44KB、usr/bin/bash.exe 2.4MB）—— 官方 MinGit zip 不含 bin/bash.exe（整个 bin/ 目录都没有），而 pi 的 bash 工具要真 bash。解压后按 scripts/lib/mingit-prune.mjs 裁掉 credential manager 整套（GCM + SkiaSharp + ANGLE + MSAL，53MB）、文档（1.3MB）与 docx 转换工具（1MB），最终约 75MB（上一版 PortableGit 方案是 333.5MB，用户否决了体积）。目录名保留 resources/mingit（与 extraResources / verify / shellPaths 的历史契约一致）。",
   "assets": {
     "win32-x64": {
-      "file": "PortableGit-2.56.1.2-64-bit.7z.exe",
-      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe",
-      "archive": "7z-sfx",
-      "sha256": "61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391",
-      "size": 69576064,
-      "strip": 0,
+      "base": {
+        "file": "MinGit-2.56.1.2-64-bit.zip",
+        "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+        "archive": "zip",
+        "sha256": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+        "size": 52686313,
+        "strip": 0
+      },
+      "graft": {
+        "file": "PortableGit-2.56.1.2-64-bit.7z.exe",
+        "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe",
+        "archive": "7z-sfx",
+        "sha256": "61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391",
+        "size": 69576064,
+        "files": [
+          {
+            "path": "bin/bash.exe",
+            "sha256": "037a82064724a6dd3c4e08ba1901968425699119f1b2e89d185db3ac1e840449",
+            "why": "Git Bash 启动器（compat-bash）：设 MSYSTEM + PATH（cmd + usr/bin + UCRT64/bin）再 exec usr/bin/bash.exe；MinGit 没有 bin/ 目录"
+          },
+          {
+            "path": "usr/bin/bash.exe",
+            "sha256": "3fdb5db63b4182ae86a531fdcd26493dc3df92577c1f09a47bcf7a3f804acbef",
+            "why": "真 bash 本体（与 MinGit 自带的 usr/bin/sh.exe 字节相同，从 PortableGit 取以保持来源清晰）；只依赖 msys-2.0.dll，MinGit 的 usr/bin 已带"
+          }
+        ]
+      },
       "prune": true,
       "requiredPaths": [
         "bin/bash.exe",
-        "bin/sh.exe",
         "cmd/git.exe",
         "ucrt64/bin/git.exe",
-        "ucrt64/libexec/git-core/git.exe",
+        "ucrt64/bin/libcurl-4.dll",
+        "ucrt64/libexec/git-core/git-credential-wincred.exe",
+        "usr/bin/bash.exe",
         "usr/bin/sh.exe",
         "usr/bin/ls.exe",
-        "usr/bin/perl.exe",
+        "usr/bin/grep.exe",
+        "usr/bin/sed.exe",
         "etc/gitconfig",
         "etc/profile",
         "ucrt64/share/git-core/templates/description",
