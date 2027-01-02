@@ -64,6 +64,7 @@ import { forgetWebviewThrottle, initWebviewThrottle, markWebviewCdpAttached, rea
 import { applyGlobalProxy } from './proxy'
 import { BROWSER_PARTITION } from '../shared/browserSession'
 import { applyAppIconSetting, getCurrentAppIconImage } from './appIcon'
+import { applyAutoLaunchSetting } from './autoLaunch'
 import {
   getRestoredWindowBounds,
   applyWindowState,
@@ -758,6 +759,14 @@ app.whenReady().then(async () => {
     startupAppIcon = undefined
   }
   applyAppIconSetting(startupAppIcon)
+  // 开机自动启动：启动自愈（手改登录项 / portable 换目录后下次启动重写）
+  let startupAutoLaunch: unknown
+  try {
+    startupAutoLaunch = (getStore().get('settings') as { autoLaunch?: unknown } | undefined)?.autoLaunch
+  } catch {
+    startupAutoLaunch = undefined
+  }
+  applyAutoLaunchSetting(startupAutoLaunch)
 
   setupBrowserSession()
   await applyGlobalProxy()

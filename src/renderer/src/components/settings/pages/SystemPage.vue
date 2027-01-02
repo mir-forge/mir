@@ -294,7 +294,7 @@ const resetDomains = computed<ResetDomain[]>(() => [
     id: 'general',
     labelKey: 'settingsV2.system.resetGeneral',
     descKey: 'settingsV2.system.resetGeneralDesc',
-    keys: ['language', 'startupPage', 'showNotificationToasts', 'autoUpdate', 'networkProxy']
+    keys: ['language', 'autoLaunch', 'startupPage', 'showNotificationToasts', 'autoUpdate', 'networkProxy']
   },
   {
     id: 'all',

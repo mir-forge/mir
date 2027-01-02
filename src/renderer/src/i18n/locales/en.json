@@ -303,6 +303,8 @@
     "defaultBrowserFailed": "Could not set as default browser (requires packaged app or system settings)",
     "clearSearch": "Clear search",
     "accentColor": "Accent Color",
+    "autoLaunch": "Launch at login",
+    "autoLaunchDesc": "Start MIR automatically after signing in to your computer (installed builds only; for the portable build, toggle this switch again after moving the app to a new folder)",
     "startupPage": "On Startup",
     "startupPageDesc": "Choose which view or feature opens automatically when launching MIR",
     "startupRestore": "Restore last open page",

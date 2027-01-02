@@ -214,6 +214,17 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['language', 'locale', 'yuyan', 'yy', '中文', '英文', 'english', 'lang', '语言']
   },
   {
+    id: 'general.autoLaunch',
+    route: 'general',
+    groupKey: 'settingsV2.groups.generalAppearance',
+    routeTitleKey: 'settingsV2.nav.general',
+    titleKey: 'settings.autoLaunch',
+    descKey: 'settings.autoLaunchDesc',
+    settingKey: 'autoLaunch',
+    control: 'switch',
+    keywords: ['launch', 'startup', 'login', 'autostart', 'boot', 'kaijizidong', 'kjqd', 'zidong', 'zdqd', 'denglu', '开机启动', '开机自动启动', '自启动', '登录项', '开机', '启动项']
+  },
+  {
     id: 'general.startupPage',
     route: 'general',
     groupKey: 'settingsV2.groups.generalAppearance',

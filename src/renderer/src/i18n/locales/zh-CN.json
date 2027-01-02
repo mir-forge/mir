@@ -303,6 +303,8 @@
     "defaultBrowserFailed": "设置失败，请在已打包应用中使用或前往系统设置手动选择 MIR",
     "clearSearch": "清除搜索",
     "accentColor": "强调色",
+    "autoLaunch": "开机自动启动",
+    "autoLaunchDesc": "登录系统后自动启动 MIR（仅安装版生效；便携版更换目录后请再切换一次开关）",
     "startupPage": "启动时打开",
     "startupPageDesc": "选择每次启动 MIR 时默认进入的功能或页面",
     "startupRestore": "恢复上次关闭时的页面",

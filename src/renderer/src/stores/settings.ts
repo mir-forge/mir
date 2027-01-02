@@ -22,6 +22,7 @@ import {
   type SiteIconMode
 } from '../../../shared/iconStyle'
 import { DEFAULT_AGENT_BASH_MODE, normalizeAgentBashMode, type AgentBashMode } from '../../../shared/agentBash'
+import { DEFAULT_AUTO_LAUNCH, normalizeAutoLaunch } from '../../../shared/autoLaunch'
 import { normalizeViewMode, type MarkdownViewMode } from '../composables/useMarkdownViewMode'
 import {
   defaultPresetForBase,
@@ -102,6 +103,8 @@ export interface Settings {
   terminalShell: string
   /** Windows Agent bash 来源：bundled（内置 MinGit，默认）/ system（系统 Git Bash，找不到回退内置） */
   agentBash: AgentBashMode
+  /** 开机自动启动（macOS / Windows，仅安装版生效；默认 false） */
+  autoLaunch: boolean
   terminalFontSize: number
   gitExecutable: string
   defaultSearchEngine: string
@@ -163,6 +166,7 @@ const defaults: Settings = {
   iconTint: 'neutral',
   terminalShell: '',
   agentBash: DEFAULT_AGENT_BASH_MODE,
+  autoLaunch: DEFAULT_AUTO_LAUNCH,
   terminalFontSize: 13,
   gitExecutable: 'git',
   defaultSearchEngine: 'https://www.google.com/search?q=',
@@ -316,6 +320,8 @@ export const useSettingsStore = defineStore('settings', () => {
       ;(cleaned as any).statusStyle = normalizeStatusStyle((cleaned as any).statusStyle)
       // Agent bash 来源：老存档没有该字段 → 默认 bundled；脏值一律归一到 bundled
       ;(cleaned as any).agentBash = normalizeAgentBashMode((cleaned as any).agentBash)
+      // 开机自动启动：老存档没有该字段 / 脏值一律归一到默认 false（仅严格 true 为开）
+      ;(cleaned as any).autoLaunch = normalizeAutoLaunch((cleaned as any).autoLaunch)
       // 图标风格与网页图标来源：脏值 / 缺省一律归一（老存档没有这两个字段 → 走默认）
       ;(cleaned as any).iconStyle = normalizeIconStyle((cleaned as any).iconStyle)
       ;(cleaned as any).siteIconMode = normalizeSiteIconMode((cleaned as any).siteIconMode)
@@ -465,6 +471,10 @@ export const useSettingsStore = defineStore('settings', () => {
     if ('agentBash' in cleanPatch) {
       // 只接受 bundled / system；其余一律归一到默认 bundled
       cleanPatch.agentBash = normalizeAgentBashMode(cleanPatch.agentBash)
+    }
+    if ('autoLaunch' in cleanPatch) {
+      // 只接受严格 true；其余一律归一到默认 false
+      cleanPatch.autoLaunch = normalizeAutoLaunch(cleanPatch.autoLaunch)
     }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined
