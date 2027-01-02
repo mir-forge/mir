@@ -165,7 +165,7 @@
 
                 <SettingRow
                   :label="t(item.titleKey)"
-                  :description="item.descKey ? t(item.descKey) : ''"
+                  :description="item.descKey ? t(item.descKey, { mod: MOD_PREFIX }) : ''"
                   :setting-id="item.id"
                 >
                   <!-- switch -->
@@ -271,6 +271,7 @@
 </template>
 
 <script setup lang="ts">
+import { MOD_PREFIX } from '../../utils/modKey'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUIStore, type SettingsRoute } from '../../stores/ui'

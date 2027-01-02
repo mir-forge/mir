@@ -9,6 +9,7 @@
  * - 正例：必须成链且 data-path 精确（中文正文里不允许吞相邻汉字、盘符不许丢、两条路径必须拆开）；
  * - 反例：必须完全不成链（`a/b`、`TCP/IP`、URL 路径段、围栏代码块内容等）。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,7 +18,7 @@ import { pathToFileURL } from 'node:url'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const SOURCE = join(ROOT, 'src/renderer/src/utils/markdown.ts')
-const ESBUILD = join(ROOT, 'node_modules/.bin/esbuild')
+const ESBUILD = resolveEsbuildBin(ROOT)
 
 /** 用 esbuild 把 TS 版 markdown.ts 打成临时 ESM，保证测的是真实实现。 */
 async function loadRealModule() {

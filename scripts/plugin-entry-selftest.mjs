@@ -15,6 +15,7 @@
  *   4. 变异自证：断言函数抽出来对变异源码执行，必须变红（协议校验、entry 降级、
  *      openPluginPanel 调用、老约定兼容、pluginId 白名单）。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -25,7 +26,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-plugin-entry-selftest-'))
 const require = createRequire(import.meta.url)
-const esbuild = join(root, 'node_modules/.bin/esbuild')
+const esbuild = resolveEsbuildBin(root)
 
 let passed = 0
 let failed = 0

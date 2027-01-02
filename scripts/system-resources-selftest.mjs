@@ -386,8 +386,25 @@ eq('harness sessions 归 assistant 组', [byId.harnessSessions.group, byId.harne
 // ── B1 / G3：worktree 扫描路径必须 == worktree.ts 的真实落盘根 ──
 eq('worktree 用前缀聚合', [byId.worktrees.match, byId.worktrees.prefix, byId.worktrees.root], ['prefix', 'mir-wt', 'tmp'])
 eq('G3: spec 路径 === 注入的 worktree 父目录', byId.worktrees.path, shared.WORKTREE_PARENT_DIR)
-eq('G3: worktree 父目录是 /tmp（不是 os.tmpdir()）', shared.WORKTREE_PARENT_DIR, '/tmp')
-if (tmpdir() !== '/tmp') {
+// F 块（Windows 平台化）：父目录按平台计算 —— POSIX 仍是 /tmp（不是 os.tmpdir()），
+// Windows 是 %LOCALAPPDATA%\mir\worktrees（不是 %TEMP%，规避 MAX_PATH 260）。
+eq('G3: worktree 父目录 POSIX = /tmp（不是 os.tmpdir()）', shared.worktreeParentDirFor('darwin', {}), '/tmp')
+eq(
+  'G3: worktree 父目录 win32 = %LOCALAPPDATA%\\mir\\worktrees',
+  shared.worktreeParentDirFor('win32', { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' }),
+  'C:\\Users\\x\\AppData\\Local\\mir\\worktrees'
+)
+eq(
+  'G3: win32 缺 LOCALAPPDATA 时回退 APPDATA',
+  shared.worktreeParentDirFor('win32', { APPDATA: 'C:\\Users\\x\\AppData\\Roaming' }),
+  'C:\\Users\\x\\AppData\\Roaming\\mir\\worktrees'
+)
+eq(
+  'G3: 当前平台的 WORKTREE_PARENT_DIR 与 worktreeParentDirFor(process.platform) 一致',
+  shared.WORKTREE_PARENT_DIR,
+  shared.worktreeParentDirFor(process.platform, process.env)
+)
+if (process.platform !== 'win32' && tmpdir() !== '/tmp') {
   // macOS 上 os.tmpdir() 是 /var/folders/<...>/T，与 worktree 真实落盘位置不同 —— B1 就是这么产生的
   check('G3: spec 路径不是 os.tmpdir()', byId.worktrees.path !== tmpdir(), `${byId.worktrees.path} vs ${tmpdir()}`)
 }

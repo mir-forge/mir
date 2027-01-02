@@ -12,6 +12,7 @@
  *   6. SettingBypassList.vue「点新增不插行」回归：源码锚定 insertRowAt 先 blur .sbl-add 再 splice
  *      （带变异自证：去掉 blur 行必须变红）+ Vite SSR 渲染（6 条规则 → 6 行 + 新增按钮在）。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -39,7 +40,7 @@ function check(name, cond, detail = '') {
 try {
   const outFile = join(work, 'proxy.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, 'src/shared/proxy.ts'),
       '--bundle',

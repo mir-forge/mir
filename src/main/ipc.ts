@@ -5,6 +5,7 @@ import * as path from 'path'
 import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
+import { TITLE_BAR_OVERLAY_HEIGHT } from './launchArgs'
 import {
   closeRemoteTerminal,
   resizeRemoteTerminal,
@@ -424,6 +425,22 @@ export function setupIpcHandlers(): void {
     const isDefault = app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
     return { ok: okHttp && okHttps, isDefault }
   })
+  // Windows：渲染层主题切换后把标题栏原生三键（titleBarOverlay）的配色同步过来。
+  // 其他平台没有 titleBarOverlay，直接忽略（macOS 的红绿灯由 hiddenInset 自己管）。
+  ipcMain.on('app:setTitleBarOverlay', (_e, payload: { color?: unknown; symbolColor?: unknown }) => {
+    if (process.platform !== 'win32') return
+    const color = typeof payload?.color === 'string' ? payload.color.trim() : ''
+    const symbolColor = typeof payload?.symbolColor === 'string' ? payload.symbolColor.trim() : ''
+    if (!color || !symbolColor) return
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    if (!win || win.isDestroyed()) return
+    try {
+      win.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR_OVERLAY_HEIGHT })
+    } catch {
+      // 窗口可能还没有 titleBarOverlay（非 Windows 或已销毁）——忽略
+    }
+  })
+
   ipcMain.on('app:setBadgeCount', (_e, count: number) => {
     const n = Math.max(0, Math.floor(Number(count) || 0))
     if (process.platform === 'darwin') {

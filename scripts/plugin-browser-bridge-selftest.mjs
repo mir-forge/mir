@@ -14,6 +14,7 @@
  *
  * 运行：node scripts/plugin-browser-bridge-selftest.mjs（无需先 build）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -132,7 +133,7 @@ export { registerTabTarget } from ${JSON.stringify(join(root, 'src/main/assistan
 const combinedBundle = join(work, 'combined.cjs')
 
 execFileSync(
-  join(root, 'node_modules/.bin/esbuild'),
+  resolveEsbuildBin(root),
   [
     entryPath,
     '--bundle',

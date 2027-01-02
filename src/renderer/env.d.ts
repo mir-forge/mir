@@ -209,6 +209,10 @@ interface ElectronAPI {
   setAsDefaultBrowser: () => Promise<{ ok: boolean; isDefault: boolean }>
   setBadgeCount: (count: number) => void
   onOpenExternalUrl: (cb: (url: string) => void) => () => void
+  /** Windows：双击文件 / 拖文件夹到图标 / mir://open?path=… 时主进程转交过来的打开目标 */
+  onOpenPath: (cb: (target: { path: string; isDirectory: boolean; parentDir: string }) => void) => () => void
+  /** Windows：把标题栏原生三键（titleBarOverlay）的配色同步给主进程（主题切换时调） */
+  setTitleBarOverlay: (colors: { color: string; symbolColor: string }) => void
   onReloadBrowser: (cb: () => void) => () => void
   onBrowserAction: (cb: (payload: { action: string; index?: number }) => void) => () => void
   onWebviewNewWindow: (cb: (url: string) => void) => () => void

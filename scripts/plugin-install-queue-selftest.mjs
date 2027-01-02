@@ -17,6 +17,7 @@
  *   6. 主进程写锁（stub-electron 打包 src/main/plugins.ts）：并发两次读-改-写 plugins 状态不丢条目；
  *      对照（不加锁）必须丢条目，证明该断言有效。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -27,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-plugin-install-queue-selftest-'))
 const require = createRequire(import.meta.url)
-const esbuild = join(root, 'node_modules/.bin/esbuild')
+const esbuild = resolveEsbuildBin(root)
 
 let passed = 0
 let failed = 0

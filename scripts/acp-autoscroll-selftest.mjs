@@ -25,6 +25,7 @@
  *
  * 运行：node scripts/acp-autoscroll-selftest.mjs（或 npm run acp-autoscroll:selftest）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -36,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-acp-autoscroll-selftest-'))
 const require = createRequire(import.meta.url)
-const esbuild = join(root, 'node_modules/.bin/esbuild')
+const esbuild = resolveEsbuildBin(root)
 
 let passed = 0
 let failed = 0

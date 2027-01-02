@@ -428,10 +428,14 @@ function checkMainProcessGuards() {
 function ensureAgentBundle() {
   if (existsSync(agentEntry)) return true
   process.stdout.write(`\n未找到 ${agentEntry}，先执行 \`npm run build\` 生成构建产物…\n`)
-  const built = spawnSync('npm', ['run', '--silent', 'build'], {
+  // Windows 上 `npm` 是 npm.cmd：Node 22 不允许无 shell 直接 spawn .cmd（EINVAL），
+  // 所以 win32 走 npm.cmd + shell: true。
+  const isWin = process.platform === 'win32'
+  const built = spawnSync(isWin ? 'npm.cmd' : 'npm', ['run', '--silent', 'build'], {
     cwd: repoRoot,
     stdio: 'inherit',
-    env: process.env
+    env: process.env,
+    shell: isWin
   })
   if (built.status !== 0 || !existsSync(agentEntry)) {
     process.stderr.write(

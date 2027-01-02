@@ -38,6 +38,7 @@
  * 运行：npm run tab-targets:selftest（已接入 npm run selftest）
  * 退出码：全部通过 0，否则 1。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -234,7 +235,7 @@ writeFileSync(
 
 function bundle(entry, outfile, extraArgs = []) {
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       entry,
       '--bundle',

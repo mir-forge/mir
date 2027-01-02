@@ -33,6 +33,7 @@
  *
  * 运行：node scripts/file-ref-resolve-selftest.mjs（或 npm run file-ref-resolve:selftest）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import Module, { createRequire } from 'node:module'
@@ -46,7 +47,7 @@ Module._initPaths?.()
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-file-ref-resolve-selftest-'))
 const require = createRequire(import.meta.url)
-const esbuild = join(root, 'node_modules/.bin/esbuild')
+const esbuild = resolveEsbuildBin(root)
 
 let passed = 0
 let failed = 0

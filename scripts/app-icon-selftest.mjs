@@ -25,6 +25,7 @@
  *
  * 运行：npm run app-icon:selftest
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -62,7 +63,7 @@ try {
   /* ── 0. 编译真实 shared 模块（esbuild → CJS） ─────────────────────────── */
   const outFile = join(work, 'appIcon.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [rel('src/shared/appIcon.ts'), '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
     { cwd: root, stdio: 'pipe' }
   )

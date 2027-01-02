@@ -19,6 +19,7 @@ import {
   writeSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { WORKTREE_NAME_PREFIX, WORKTREE_PARENT_DIR } from '../../shared/resources'
 import type {
   AssistantAttention,
   AssistantChecklistItem,
@@ -110,14 +111,34 @@ function clipText(v: string, max: number): string {
   return chars.length > max ? chars.slice(0, max).join('') : v
 }
 
+/**
+ * 当前平台的 worktree 父目录（正斜杠规范化），如 `/tmp`（POSIX）或
+ * `C:/Users/x/AppData/Local/mir/worktrees`（Windows）。
+ */
+const WORKTREE_PARENT_PREFIX = WORKTREE_PARENT_DIR.replace(/\\/g, '/').replace(/\/+$/, '')
+/**
+ * 历史遗留的 POSIX 前缀：macOS 上创建的任务 cwd 形如 `/tmp/mir-wt-…`。
+ * 数据导入（.mirpack）到 Windows 之后这些路径仍然应该被识别成 worktree，
+ * 所以 Windows 上也接受 `/tmp/mir-wt-`（大小写不敏感）。
+ */
+const LEGACY_WORKTREE_PREFIX = `/tmp/${WORKTREE_NAME_PREFIX}-`
+
 function extractWorktreePath(cwd: string | null | undefined): string | null {
   if (!cwd) return null
   const trimmed = cwd.trim()
   if (!trimmed) return null
   const normalized = trimmed.replace(/\\/g, '/')
-  if (/^\/tmp\/mir-wt-/.test(normalized) || /\/\.git\/worktrees\//.test(normalized)) {
-    return trimmed
+  const isWin = process.platform === 'win32'
+  const haystack = isWin ? normalized.toLowerCase() : normalized
+  const prefixes = [
+    `${WORKTREE_PARENT_PREFIX}/${WORKTREE_NAME_PREFIX}-`,
+    `${LEGACY_WORKTREE_PREFIX}`
+  ]
+  for (const prefix of prefixes) {
+    const needle = isWin ? prefix.toLowerCase() : prefix
+    if (haystack.startsWith(needle)) return trimmed
   }
+  if (/\/\.git\/worktrees\//.test(normalized)) return trimmed
   return null
 }
 

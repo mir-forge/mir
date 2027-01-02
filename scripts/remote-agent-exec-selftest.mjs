@@ -22,8 +22,9 @@
  *
  * 用法：node scripts/remote-agent-exec-selftest.mjs
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -48,7 +49,7 @@ function check(name, cond, detail = '') {
 
 function bundle(entry, out) {
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [entry, '--bundle', '--platform=node', '--format=cjs', `--outfile=${out}`],
     { cwd: root, stdio: 'pipe' }
   )
@@ -1294,7 +1295,7 @@ try {
     const localDir = join(work, 'host-local')
     const localFile = join(localDir, 'upload-me.txt')
     const downloadFile = join(localDir, 'downloaded.txt')
-    execFileSync('mkdir', ['-p', localDir])
+    mkdirSync(localDir, { recursive: true }) // 跨平台：Windows 上没有 mkdir 可执行文件
     writeFileSync(localFile, 'local content', 'utf-8')
 
     const fakeFs = makeFakeFs({ [REMOTE + '/remote-file.txt']: 'remote content' })

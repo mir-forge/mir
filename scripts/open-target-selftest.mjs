@@ -24,6 +24,7 @@
  *    - 正常项目下的 `mir` 源码仓库（如 `/Users/alice/Documents/GitHub/mir/README.md`）
  *      必须正确归属到 `mir` 项目（不能误伤）。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -33,7 +34,7 @@ import { pathToFileURL } from 'node:url'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const SOURCE = join(ROOT, 'src/renderer/src/utils/openTargetPaths.ts')
-const ESBUILD = join(ROOT, 'node_modules/.bin/esbuild')
+const ESBUILD = resolveEsbuildBin(ROOT)
 
 async function loadRealModule() {
   const dir = mkdtempSync(join(tmpdir(), 'mir-open-target-'))

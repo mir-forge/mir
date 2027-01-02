@@ -12,6 +12,7 @@
  *   - Icon.vue 的 svg 默认属性与图标表数量不变（不走「把 svg 属性改死」的路子）；
  *   - 图标风格由 <html data-icon-style> + main.css 驱动。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -39,7 +40,7 @@ function check(name, cond, detail = '') {
 function bundle(entry, outName) {
   const outFile = join(work, outName)
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [join(root, entry), '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
     { cwd: root, stdio: 'pipe' }
   )

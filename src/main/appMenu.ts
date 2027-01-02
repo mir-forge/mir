@@ -1,6 +1,7 @@
-import { app, Menu, MenuItemConstructorOptions } from 'electron'
+import { app, Menu } from 'electron'
 import { buildAboutPanelOptions } from './aboutPanel'
 import {
+  buildDesktopAppMenuTemplate,
   buildMacAppMenuTemplate,
   formatUpdaterMenuState,
   resolveMenuLanguage,
@@ -28,34 +29,13 @@ function getAppLanguage(): AppMenuLanguage {
   }
 }
 
-function buildDefaultMenu(): void {
-  const template: MenuItemConstructorOptions[] = [
-    { label: '文件', submenu: [{ role: 'quit' }] },
-    { role: 'editMenu' },
-    {
-      label: '视图',
-      submenu: [
-        { role: 'toggleDevTools', label: '开发者工具' },
-        { type: 'separator' },
-        { role: 'resetZoom', label: '实际大小' },
-        { role: 'zoomIn', label: '放大' },
-        { role: 'zoomOut', label: '缩小' },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: '全屏' }
-      ]
-    }
-  ]
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-}
-
 function buildAppMenu(): void {
-  if (process.platform !== 'darwin') return
   const language = getAppLanguage()
   const state = formatUpdaterMenuState(lastUpdaterEvent, getMirVersion(), language)
   updaterLabel = state.label
   updaterEnabled = state.enabled
 
-  const template = buildMacAppMenuTemplate({
+  const options = {
     appName: app.name,
     language,
     updaterLabel,
@@ -69,7 +49,13 @@ function buildAppMenu(): void {
     onRestart: () => {
       restartApplication()
     }
-  })
+  }
+  // macOS 用 App 菜单（关于 / 检查更新 / 主页 / 重启都在第一列）；
+  // Windows / Linux 没有 App 菜单，这些项收进「帮助」子菜单（见 buildDesktopAppMenuTemplate）。
+  const template =
+    process.platform === 'darwin'
+      ? buildMacAppMenuTemplate(options)
+      : buildDesktopAppMenuTemplate(options)
   appMenu = Menu.buildFromTemplate(template)
   Menu.setApplicationMenu(appMenu)
 }
@@ -88,16 +74,14 @@ function configureAboutPanel(): void {
 
 export function setupMenu(): void {
   configureAboutPanel()
-  if (process.platform === 'darwin') buildAppMenu()
-  else buildDefaultMenu()
+  buildAppMenu()
 }
 
 export function refreshAppMenu(): void {
-  if (process.platform === 'darwin') buildAppMenu()
+  buildAppMenu()
 }
 
 export function updateMenuForState(e: UpdaterEvent): void {
-  if (process.platform !== 'darwin') return
   lastUpdaterEvent = e
   const next = formatUpdaterMenuState(e, getMirVersion(), getAppLanguage())
   if (next.label === updaterLabel && next.enabled === updaterEnabled) return

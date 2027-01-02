@@ -338,6 +338,7 @@
 </template>
 
 <script setup lang="ts">
+import { MOD_PREFIX } from '../../../utils/modKey'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../ui/Icon.vue'
@@ -465,16 +466,18 @@ const hintText = computed(() => {
   if (effectiveRole.value === 'assistant-main') {
     return t(
       'acp.composer.busyHintMain',
-      'Mirai 正在处理，新指令将自动排队 · ⌘Enter 立即插话'
+      { mod: MOD_PREFIX },
+      'Mirai 正在处理，新指令将自动排队 · {mod}Enter 立即插话'
     )
   }
   if (effectiveRole.value === 'assistant-branch') {
     return t(
       'acp.composer.busyHintBranch',
-      '支线处理中，可继续补充指令 · ⌘Enter 立即打断'
+      { mod: MOD_PREFIX },
+      '支线处理中，可继续补充指令 · {mod}Enter 立即打断'
     )
   }
-  return t('acp.composer.busyHint', '正在执行，可随时补充指令 · ⌘Enter 强制打断')
+  return t('acp.composer.busyHint', { mod: MOD_PREFIX }, '正在执行，可随时补充指令 · {mod}Enter 强制打断')
 })
 
 /** 忙不忙都能发：这是「像真人对话」的关键 */

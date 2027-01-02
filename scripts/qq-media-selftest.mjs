@@ -5,6 +5,7 @@
  * 2. gateway.ts: buildInboundAttachmentBlocks（image / file / voice / promptImages 能力降级）
  * 3. bridge.ts: 主会话 mir_remote_control 放行 status 与 send_media，且参数校验生效
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -61,7 +62,7 @@ module.exports = {
 function bundle(entryRel, outName) {
   const out = join(work, outName)
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, entryRel),
       '--bundle',

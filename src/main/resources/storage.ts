@@ -12,8 +12,9 @@
  *
  * 路径全部运行时从 `app.getPath(...)` + `shared/resources.ts` 的共享常量推导
  * （见 `buildStorageSpecs`），本文件不写死任何绝对路径。
- * 特别注意：worktree 的父目录用 `WORKTREE_PARENT_DIR`（= /tmp，与 worktree.ts 同源），
- * **不能**用 `os.tmpdir()` —— macOS 上那是 /var/folders/<...>/T，永远命中不到 worktree。
+ * 特别注意：worktree 的父目录用 `WORKTREE_PARENT_DIR`（POSIX = /tmp，Windows =
+ * `%LOCALAPPDATA%\mir\worktrees`，与 worktree.ts 同源），**不能**用 `os.tmpdir()` ——
+ * macOS 上那是 /var/folders/<...>/T，永远命中不到 worktree。
  */
 import { app } from 'electron'
 import * as fs from 'node:fs'

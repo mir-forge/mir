@@ -630,16 +630,33 @@ export type StorageRootTag = 'userData' | 'mir' | 'harness' | 'pi' | 'tmp'
 export const STORAGE_ROOT_TAGS: StorageRootTag[] = ['userData', 'mir', 'harness', 'pi', 'tmp']
 
 /**
- * worktree 根目录前缀（任务隔离工作树）。
+ * worktree 根目录前缀（任务隔离工作树），按平台计算。
  *
  * ⚠️ **单一真相来源**：`src/main/assistant/worktree.ts` 从本文件 import 这两个常量，
  * 存储清单也用它们拼 worktree 条目 —— 两边不可能再漂。
  *
- * ⚠️ 这里显式用 `/tmp` 而**不是** `os.tmpdir()`：macOS 的 `os.tmpdir()` 是
+ * ⚠️ POSIX 显式用 `/tmp` 而**不是** `os.tmpdir()`：macOS 的 `os.tmpdir()` 是
  * `/var/folders/<...>/T`（与 `/tmp` 不是同一个目录），而 worktree 实际落在 `/tmp` 下；
  * 曾经用 `os.tmpdir()` 做前缀聚合，导致在 macOS 上永远命中 0 个目录。
+ *
+ * ⚠️ Windows 用 `%LOCALAPPDATA%\mir\worktrees`，**不用 `%TEMP%`**：`%TEMP%` 是
+ * `C:\Users\<name>\AppData\Local\Temp`，再拼上 `mir-wt-<repo>-<slug>` 很容易撞上
+ * MAX_PATH 260（worktree 里还要放 node_modules 软链），而 LOCALAPPDATA 更短也更稳定。
+ *
+ * 纯函数（不 import node:os / node:path）：本文件也会被渲染进程 import。
  */
-export const WORKTREE_PARENT_DIR = '/tmp'
+export function worktreeParentDirFor(
+  platform: string = typeof process !== 'undefined' ? process.platform : 'darwin',
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): string {
+  if (platform === 'win32') {
+    const base = env.LOCALAPPDATA || env.APPDATA || env.TEMP || env.TMP || 'C:\\Windows\\Temp'
+    return `${base.replace(/[\\/]+$/, '')}\\mir\\worktrees`
+  }
+  return '/tmp'
+}
+
+export const WORKTREE_PARENT_DIR = worktreeParentDirFor()
 /** worktree 目录名前缀：`mir-wt`（根）与 `mir-wt-<repo>-<slug>`（每个任务树） */
 export const WORKTREE_NAME_PREFIX = 'mir-wt'
 

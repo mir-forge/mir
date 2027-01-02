@@ -344,6 +344,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('app:open-url', listener)
     return () => ipcRenderer.removeListener('app:open-url', listener)
   },
+  /** Windows：双击文件 / 拖文件夹到图标 / mir://open?path=… 时主进程转交过来的打开目标 */
+  onOpenPath: (cb: (target: { path: string; isDirectory: boolean; parentDir: string }) => void) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      target: { path: string; isDirectory: boolean; parentDir: string }
+    ) => cb(target)
+    ipcRenderer.on('app:open-path', listener)
+    return () => ipcRenderer.removeListener('app:open-path', listener)
+  },
+  /** Windows：把标题栏原生三键（titleBarOverlay）的配色同步给主进程（主题切换时调） */
+  setTitleBarOverlay: (colors: { color: string; symbolColor: string }) => {
+    ipcRenderer.send('app:setTitleBarOverlay', colors)
+  },
   onReloadBrowser: (cb: () => void) => {
     const listener = () => cb()
     ipcRenderer.on('shortcut:reload-browser', listener)

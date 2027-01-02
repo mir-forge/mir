@@ -14,6 +14,7 @@
  *   9. 旧 mir-market raw URL 命中 LEGACY 后被改写为新默认市场源；
  *  10. delta 下载链路的 3xx 跟随（resolveDownloadUrl 多跳 / downloadRangeViaHttps 递归 / 跳数上限 / 非 https 拒绝）。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -86,7 +87,7 @@ function extractFunctionSource(src, name) {
 try {
   const outFile = join(work, 'updaterDecision.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, 'src/main/updaterDecision.ts'),
       '--bundle',
@@ -353,7 +354,7 @@ try {
 
     const menuOutFile = join(work, 'appMenuTemplate.cjs')
     execFileSync(
-      join(root, 'node_modules/.bin/esbuild'),
+      resolveEsbuildBin(root),
       [
         join(root, 'src/main/appMenuTemplate.ts'),
         '--bundle',
@@ -457,20 +458,28 @@ try {
     )
 
     const appMenuSrc = readFileSync(join(root, 'src/main/appMenu.ts'), 'utf8')
+    // B 块（Windows 菜单）：非 darwin 菜单从 appMenu.ts 里的内联模板搬到了
+    // appMenuTemplate.ts 的 buildDesktopAppMenuTemplate（多了「帮助」子菜单），
+    // 但 role: editMenu 必须仍在（Windows/Linux 的复制粘贴靠它）。
+    const appMenuTemplateSrc = readFileSync(join(root, 'src/main/appMenuTemplate.ts'), 'utf8')
+    const desktopTemplateBody = extractFunctionBody(appMenuTemplateSrc, 'buildDesktopAppMenuTemplate')
     check(
-      '7g 非 darwin 默认菜单仍含 role: editMenu（Windows/Linux 复制粘贴不回归）',
-      appMenuSrc.includes("{ role: 'editMenu' }")
+      '7g 非 darwin 菜单仍含 role: editMenu（Windows/Linux 复制粘贴不回归）',
+      desktopTemplateBody.includes("{ role: 'editMenu' }") &&
+        extractFunctionBody(appMenuSrc, 'buildAppMenu').includes('buildDesktopAppMenuTemplate(')
     )
 
     const buildAppMenuBody = extractFunctionBody(appMenuSrc, 'buildAppMenu')
     check(
-      '7h 初始构建与重建（setupMenu / refreshAppMenu / updateMenuForState → buildAppMenu）统一走 buildMacAppMenuTemplate，语言或更新状态变化后编辑菜单不丢失',
-      buildAppMenuBody.includes('buildMacAppMenuTemplate({') &&
+      '7h 初始构建与重建（setupMenu / refreshAppMenu / updateMenuForState → buildAppMenu）按平台走对应模板（mac: buildMacAppMenuTemplate / 其他: buildDesktopAppMenuTemplate），语言或更新状态变化后编辑菜单不丢失',
+      buildAppMenuBody.includes('buildMacAppMenuTemplate(') &&
+        buildAppMenuBody.includes('buildDesktopAppMenuTemplate(') &&
         extractFunctionBody(appMenuSrc, 'setupMenu').includes('buildAppMenu()') &&
         extractFunctionBody(appMenuSrc, 'refreshAppMenu').includes('buildAppMenu()') &&
         extractFunctionBody(appMenuSrc, 'updateMenuForState').includes('buildAppMenu()'),
       JSON.stringify({
-        templateCall: buildAppMenuBody.includes('buildMacAppMenuTemplate({'),
+        templateCall: buildAppMenuBody.includes('buildMacAppMenuTemplate('),
+        desktopTemplateCall: buildAppMenuBody.includes('buildDesktopAppMenuTemplate('),
         setup: extractFunctionBody(appMenuSrc, 'setupMenu').includes('buildAppMenu()'),
         refresh: extractFunctionBody(appMenuSrc, 'refreshAppMenu').includes('buildAppMenu()'),
         update: extractFunctionBody(appMenuSrc, 'updateMenuForState').includes('buildAppMenu()')
@@ -655,7 +664,7 @@ try {
     )
     const marketOut = join(marketDir, 'pluginMarket.cjs')
     execFileSync(
-      join(root, 'node_modules/.bin/esbuild'),
+      resolveEsbuildBin(root),
       [
         join(root, 'src/main/pluginMarket.ts'),
         '--bundle',
@@ -758,7 +767,7 @@ try {
       )
       const genOut = join(work, 'redirectGen.cjs')
       execFileSync(
-        join(root, 'node_modules/.bin/esbuild'),
+        resolveEsbuildBin(root),
         [
           genPath,
           '--bundle',

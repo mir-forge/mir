@@ -1,3 +1,4 @@
+import { syncNativeTitleBarOverlay } from '../utils/windowChrome'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
@@ -550,6 +551,8 @@ export const useSettingsStore = defineStore('settings', () => {
       if (value) root.style.setProperty(name, value)
       else root.style.removeProperty(name)
     }
+    // Windows：把解析后的标题栏配色同步给主进程的 titleBarOverlay（非 Windows 是 no-op）
+    syncNativeTitleBarOverlay()
   }
 
   /**

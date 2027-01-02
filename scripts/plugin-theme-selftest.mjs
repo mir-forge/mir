@@ -17,6 +17,7 @@
  *      - settings.update() 双变体切暗/亮不丢主题；单变体老主题仍回退默认家族
  *      - reconcileThemeAfterPluginsLoaded() 双变体不强写 theme；单变体同步并持久化
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -27,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-plugin-theme-selftest-'))
 const require = createRequire(import.meta.url)
-const esbuild = join(root, 'node_modules/.bin/esbuild')
+const esbuild = resolveEsbuildBin(root)
 
 let passed = 0
 let failed = 0

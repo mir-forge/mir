@@ -190,6 +190,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Windows 白名单 selftest（scripts/win-selftest.mjs）：显式跳过 9 条 POSIX-only
+      # （symlink / chmod 000 / cp / ln / spawn-helper），其余 51 条全跑。
+      # 放在 build 之后：harness:config-refresh-selftest 只在 out/main/agent 缺失时才会
+      # 自己起 `npm run build`（Windows 上那条 spawn 需要 shell 包装，已在脚本里修过）。
+      - name: Selftest (Windows whitelist)
+        run: node scripts/win-selftest.mjs
+
       # 校验 Windows 产物：nsis + portable 都在、产物名无空格且符合通道前缀、
       # win-unpacked 里带着 resources/mingit（含 LICENSE.txt）与 asarUnpack 出来的 conpty。
       - name: Verify package (Windows)

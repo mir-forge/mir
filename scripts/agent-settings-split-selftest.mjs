@@ -23,6 +23,7 @@
  * 运行：node scripts/agent-settings-split-selftest.mjs
  * 退出码：全部通过 0，否则 1。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -155,7 +156,7 @@ module.exports = {
 /** 打包一个入口，electron / electron-store 用 stub，其余照常解析 */
 function bundle(entry, outfile, extraAliases = []) {
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, entry),
       '--bundle',

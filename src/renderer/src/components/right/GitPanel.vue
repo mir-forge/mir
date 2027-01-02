@@ -392,7 +392,7 @@
           <div class="commit-box">
             <textarea
               v-model="commitMsg"
-              :placeholder="$t('git.commitMessageHint')"
+              :placeholder="$t('git.commitMessageHint', { mod: MOD_PREFIX })"
               class="commit-input"
               rows="2"
               @keydown.meta.enter.prevent="runCommit"
@@ -525,6 +525,7 @@
 </template>
 
 <script setup lang="ts">
+import { MOD_PREFIX } from '../../utils/modKey'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '../../stores/projects'

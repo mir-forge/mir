@@ -229,7 +229,7 @@
               data-setting-id="extensions.userscripts.save"
               :class="{ 'us-pulse': savePulse }"
             >
-              <span class="us-hint">{{ t('settingsV2.ext.saveHint') }}</span>
+              <span class="us-hint">{{ t('settingsV2.ext.saveHint', { mod: MOD_PREFIX }) }}</span>
               <button type="button" class="us-btn" :disabled="busy || !dirty" @click="discard">
                 {{ t('settingsV2.ext.discard') }}
               </button>
@@ -341,6 +341,7 @@
 </template>
 
 <script setup lang="ts">
+import { MOD_PREFIX } from '../../../utils/modKey'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as monaco from 'monaco-editor'

@@ -15,6 +15,7 @@
  *
  * 运行：node scripts/browser-request-filter-selftest.mjs（无需先 build）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,7 +27,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-browser-request-filter-selftest-'))
 const require = createRequire(import.meta.url)
-const ESBUILD = join(root, 'node_modules/.bin/esbuild')
+const ESBUILD = resolveEsbuildBin(root)
 
 const stubPath = join(work, 'stub-electron.cjs')
 writeFileSync(

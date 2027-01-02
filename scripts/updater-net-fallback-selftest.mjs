@@ -19,6 +19,7 @@
  *   9. 静态断言：updater.ts 不再使用 AbortSignal.timeout，四条路径统一走 withNetFetchFallback，
  *      发起下载前的首个事件不再带 progress: 0，delta 组装走字节级进度。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import * as assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
@@ -130,7 +131,7 @@ export {
   const harnessJs = path.join(work, 'updaterNetHarness.cjs')
   fs.writeFileSync(harnessTs, harness, 'utf8')
   execFileSync(
-    path.join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [harnessTs, '--bundle', '--platform=node', '--format=cjs', `--outfile=${harnessJs}`],
     { cwd: root, stdio: 'pipe' }
   )
@@ -611,7 +612,7 @@ export {
   {
     const menuOut = path.join(work, 'appMenuTemplate.cjs')
     execFileSync(
-      path.join(root, 'node_modules/.bin/esbuild'),
+      resolveEsbuildBin(root),
       [
         path.join(root, 'src/main/appMenuTemplate.ts'),
         '--bundle',

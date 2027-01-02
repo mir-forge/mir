@@ -117,8 +117,12 @@ function runMutationSuite() {
     execFileSync('cp', ['-R', join(repoRoot, 'src'), join(root, 'src')], { stdio: 'pipe' })
     // docs 参与 U8-8 源码守卫（章节存在性），必须一起复制
     execFileSync('cp', ['-R', join(repoRoot, 'docs'), join(root, 'docs')], { stdio: 'pipe' })
-    mkdirSync(join(root, 'scripts'), { recursive: true })
+    mkdirSync(join(root, 'scripts', 'lib'), { recursive: true })
     execFileSync('cp', [join(repoRoot, 'scripts', 'usage-dashboard-selftest.mjs'), join(root, 'scripts')], {
+      stdio: 'pipe'
+    })
+    // 闸 import 的跨平台 esbuild 解析器（scripts/lib/esbuild-bin.mjs）
+    execFileSync('cp', [join(repoRoot, 'scripts', 'lib', 'esbuild-bin.mjs'), join(root, 'scripts', 'lib')], {
       stdio: 'pipe'
     })
     execFileSync('cp', [join(repoRoot, 'package.json'), root], { stdio: 'pipe' })

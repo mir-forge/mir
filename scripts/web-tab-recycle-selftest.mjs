@@ -19,6 +19,7 @@
  *
  * 运行：node scripts/web-tab-recycle-selftest.mjs（无需先 build）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -98,7 +99,7 @@ export { TaskStore } from ${JSON.stringify(join(root, 'src/main/assistant/taskSt
 )
 const bundlePath = join(work, 'bundle.cjs')
 execFileSync(
-  join(root, 'node_modules/.bin/esbuild'),
+  resolveEsbuildBin(root),
   [
     entry,
     '--bundle',
@@ -433,7 +434,7 @@ export * from ${JSON.stringify(join(root, 'src/main/assistant/browserInspector.t
   )
   const bridgeBundle = join(work, 'bridge.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       bridgeEntry,
       '--bundle',

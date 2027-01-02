@@ -29,6 +29,7 @@
  *
  * 用法：node scripts/remote-project-selftest.mjs
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -58,7 +59,7 @@ function check(name, cond, detail = '') {
 
 function bundle(entry, out, extraArgs = []) {
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [entry, '--bundle', '--platform=node', '--format=cjs', `--outfile=${out}`, ...extraArgs],
     { cwd: root, stdio: 'pipe' }
   )
@@ -1074,7 +1075,10 @@ try {
     const text = readFileSync(written, 'utf8')
     check('P6-5 configureSSH 追加新 Host 段且保留原内容', text.includes('Host mir-remote-h.example.com-00000000') && text.includes('# my own config'))
     const { statSync } = require('node:fs')
-    check('P6-5 权限 0600', (statSync(written).mode & 0o777) === 0o600, (statSync(written).mode & 0o777).toString(8))
+    // Windows 上 chmod / mode 只保留只读位（statSync().mode 恒为 0666/0444），0600 断言不适用
+    if (process.platform !== 'win32') {
+      check('P6-5 权限 0600', (statSync(written).mode & 0o777) === 0o600, (statSync(written).mode & 0o777).toString(8))
+    }
   }
 
   /* ============================ P7: 远程终端 ============================ */

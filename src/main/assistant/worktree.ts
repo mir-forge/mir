@@ -12,9 +12,10 @@ const execFileAsync = promisify(execFile)
  * 这里的两个值必须与存储清单（`shared/resources.ts` 的 `buildStorageSpecs`）完全一致，
  * 否则「进程与存储」里的 worktree 条目就会永远统计不到（曾用 `os.tmpdir()` 做前缀聚合，
  * 而 macOS 的 `os.tmpdir()` 是 `/var/folders/.../T`，与 worktree 实际落盘的 `/tmp` 不同）。
- * 现统一从 `shared/resources.ts` 取，单一真相来源。
+ * 现统一从 `shared/resources.ts` 取（`/tmp`（POSIX）/ `%LOCALAPPDATA%\mir\worktrees`（Windows）），
+ * 单一真相来源。
  */
-const WORKTREE_ROOT = `${WORKTREE_PARENT_DIR}/${WORKTREE_NAME_PREFIX}`
+const WORKTREE_ROOT = join(WORKTREE_PARENT_DIR, WORKTREE_NAME_PREFIX)
 const WORKTREE_DIR_PREFIX = WORKTREE_NAME_PREFIX
 const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 

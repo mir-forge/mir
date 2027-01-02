@@ -45,7 +45,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 /** 闸依赖的源码 + 闸本身，复制到临时目录后注入变异。 */
 const SRC_FILES = [
   'scripts/remote-agent-exec-selftest.mjs',
+  // 闸 import 的跨平台 esbuild 解析器（不拷就 ERR_MODULE_NOT_FOUND）
+  'scripts/lib/esbuild-bin.mjs',
   'src/shared/remoteAgent.ts',
+  // D 块：hostTools.ts / tools.ts / piEngine.ts 现在 import ../shared/shellPaths
+  'src/shared/shellPaths.ts',
   'src/shared/pathMap.ts',
   'src/shared/remoteProject.ts',
   'src/main/remote/sshPool.ts',

@@ -109,6 +109,7 @@ import { getVisibleGlobalViews } from './plugins/registries'
 import { calcGlobalViewsDockBadge } from './plugins/dockBadge'
 import { initAssistantBridge, disposeAssistantBridge } from './utils/assistantBridge'
 import { activateView, persistCurrentActiveView, resolveAndApplyStartupView } from './utils/viewNavigation'
+import { openFileInProjectTab } from './utils/openTarget'
 import {
   isNoProjectHintSurfaceReady,
   showNoProjectHint
@@ -206,6 +207,7 @@ onMounted(async () => {
     unsubs.push(window.electronAPI.onBrowserAction(handleBrowserAction))
     unsubs.push(window.electronAPI.onWebviewNewWindow(handleWebviewNewWindow))
     unsubs.push(window.electronAPI.onOpenExternalUrl(handleOpenExternalUrl))
+    unsubs.push(window.electronAPI.onOpenPath(handleOpenPath))
     setupShortcuts()
     registerBuiltinCommands()
     remoteStore.init()
@@ -392,6 +394,25 @@ function handleOpenExternalUrl(url: string) {
   const targetPid = browserStore.activeProjectId ?? PINNED_BROWSER_PROJECT_ID
   browserStore.openTab(url, targetPid)
   activateView({ kind: 'browser', id: targetPid }, { userInitiated: true })
+}
+
+/**
+ * Windows 启动参数转交过来的「打开目标」：
+ *   - 目录 → 作为项目打开（已有同路径项目就复用，不重复建）；
+ *   - 文件 → 先把所在目录加为项目，再在项目里打开该文件。
+ */
+async function handleOpenPath(target: { path: string; isDirectory: boolean; parentDir?: string }) {
+  if (!target?.path) return
+  const dir = target.isDirectory ? target.path : target.parentDir
+  if (!dir) return
+  try {
+    let project = projectStore.projects.find((p) => p.path === dir)
+    if (!project) project = await projectStore.addProject(dir)
+    activateView({ kind: 'project', id: project.id }, { userInitiated: true })
+    if (!target.isDirectory) void openFileInProjectTab(target.path)
+  } catch (err) {
+    console.error('[App] open path failed:', err)
+  }
 }
 
 // A link inside an embedded page requested a new window (target=_blank /

@@ -10,6 +10,7 @@
  *      - 显式 dockBadge（数字与函数）优先于 badge（含 dockBadge=0 覆盖 danger、负数/NaN 归 0、小数向下取整）
  *      - 多插件累加
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -39,7 +40,7 @@ function check(name, fn) {
 try {
   const out = join(work, 'dockBadge.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, 'src/renderer/src/plugins/dockBadge.ts'),
       '--bundle',

@@ -94,6 +94,64 @@ function buildMacEditMenuTemplate(language: AppMenuLanguage): MenuItemConstructo
   }
 }
 
+/**
+ * Windows / Linux 菜单模板：文件 / 编辑 / 视图 / 帮助。
+ *
+ * 与 macOS 的差异（macOS 结构见 buildMacAppMenuTemplate，一字不动）：
+ *   - 「关于 / 检查更新 / 打开主页 / 重启」在 Windows 上不属于应用菜单（没有 App 菜单），
+ *     统一收进「帮助」子菜单；
+ *   - updater 项仍用同一个 id（`updater`），这样 updateMenuForState 在两个平台都能就地改文案。
+ */
+export function buildDesktopAppMenuTemplate(options: MacAppMenuTemplateOptions): MenuItemConstructorOptions[] {
+  const isEn = options.language === 'en'
+  return [
+    {
+      label: isEn ? 'File' : '文件',
+      submenu: [{ role: 'quit', label: isEn ? 'Exit' : '退出' }]
+    },
+    { role: 'editMenu' },
+    {
+      label: isEn ? 'View' : '视图',
+      submenu: [
+        { role: 'toggleDevTools', label: isEn ? 'Developer Tools' : '开发者工具' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: isEn ? 'Actual Size' : '实际大小' },
+        { role: 'zoomIn', label: isEn ? 'Zoom In' : '放大' },
+        { role: 'zoomOut', label: isEn ? 'Zoom Out' : '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: isEn ? 'Toggle Full Screen' : '全屏' }
+      ]
+    },
+    {
+      label: isEn ? 'Help' : '帮助',
+      submenu: [
+        {
+          id: 'updater',
+          label: options.updaterLabel,
+          enabled: options.updaterEnabled,
+          click: options.onCheckForUpdates
+        },
+        {
+          id: 'open-homepage',
+          label: isEn ? 'Open Homepage…' : '打开主页…',
+          click: options.onOpenHomepage
+        },
+        { type: 'separator' },
+        {
+          id: 'restart-app',
+          label: isEn ? 'Restart' : '重启',
+          click: options.onRestart
+        },
+        { type: 'separator' },
+        {
+          role: 'about',
+          label: isEn ? `About ${options.appName}` : `关于 ${options.appName}`
+        }
+      ]
+    }
+  ]
+}
+
 export function buildMacAppMenuTemplate(options: MacAppMenuTemplateOptions): MenuItemConstructorOptions[] {
   const isEn = options.language === 'en'
   return [

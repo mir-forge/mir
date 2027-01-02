@@ -16,6 +16,7 @@
  * 注：后台静默浏览器窗口池（src/main/assistant/browserPool.ts）已随「后台页面」通道一并下线，
  * 对应的 B1 / B2 断言已移除；mir-workspace 标签上限（T1–T4）仍生效。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -29,7 +30,7 @@ const require = createRequire(import.meta.url)
 
 function bundle(entry, out, extraArgs = []) {
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [entry, '--bundle', '--platform=node', '--format=cjs', `--outfile=${out}`, ...extraArgs],
     { cwd: root, stdio: 'pipe' }
   )

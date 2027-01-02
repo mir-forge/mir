@@ -15,6 +15,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -37,9 +38,9 @@ function eq(actual, expected, msg) {
 }
 
 // --- 用 esbuild 把真实源码编译成 cjs（与 pty-spawn-selftest 同一套路） -----------------
-const esbuildBin = path.join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuildBin = resolveEsbuildBin(repoRoot)
 if (!fs.existsSync(esbuildBin)) {
-  console.error('找不到 esbuild（node_modules/.bin/esbuild），无法编译 TS 模块')
+  console.error(`找不到 esbuild（${esbuildBin}），无法编译 TS 模块`)
   process.exit(1)
 }
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-pty-shell-'))

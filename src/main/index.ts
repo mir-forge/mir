@@ -1,5 +1,7 @@
 import { app, BrowserWindow, session, Menu, MenuItemConstructorOptions, clipboard, protocol, shell } from 'electron'
+import { statSync } from 'fs'
 import { join } from 'path'
+import { parseLaunchTargets, resolveAppUserModelId, TITLE_BAR_OVERLAY_HEIGHT, type LaunchTarget } from './launchArgs'
 import { getActiveOutRoot, markHotBootOk } from './hotRuntime'
 import { setupMenu, updateMenuForState } from './appMenu'
 
@@ -21,6 +23,23 @@ import { setupMenu, updateMenuForState } from './appMenu'
 // Redirect every dev-channel build (version contains "-dev") to mir-dev.
 if (process.env.ELECTRON_RENDERER_URL || app.getVersion().includes('-dev')) {
   app.setPath('userData', join(app.getPath('appData'), 'mir-dev'))
+}
+
+// 单实例锁：必须在 whenReady 之前申请。
+//
+// 锁按 userData 目录隔离（Electron 内部按 userData 建锁文件），而开发态 / dev 通道的 userData
+// 已被上面重定向到 mir-dev —— 所以开发态与正式版可以同时跑，只有「同一个通道」的第二个实例会被
+// 挡掉：它拿不到锁直接退出，argv 经 second-instance 转交给已在跑的那个实例（见下方 dispatch）。
+// 没有这个锁时 second-instance 永远不会触发，Windows 上点链接 / 双击文件只会再开一个空窗口。
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+if (!hasSingleInstanceLock) {
+  app.quit()
+}
+
+// Windows：不设 AppUserModelId 时 new Notification().show() 不弹、任务栏图标分组也会乱。
+// 取值必须与 package.json 的 build.appId 一致，dev 通道用 .dev 后缀（resolveAppUserModelId）。
+if (process.platform === 'win32') {
+  app.setAppUserModelId(resolveAppUserModelId(app.getVersion()))
 }
 
 import { setupIpcHandlers } from './ipc'
@@ -301,7 +320,17 @@ function createWindow(): void {
     ...(restored.x !== undefined && restored.y !== undefined ? { x: restored.x, y: restored.y } : {}),
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
-    titleBarStyle: 'hiddenInset',
+    // macOS 保持 hiddenInset（红绿灯内嵌）一字不动；Windows 用 hidden + titleBarOverlay
+    // 让 Electron 画原生三键（不自绘），高度与 TitleBar.vue 的真实高度 38px 对齐。
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden' as const,
+          titleBarOverlay: {
+            ...resolveTitleBarOverlayColors(),
+            height: TITLE_BAR_OVERLAY_HEIGHT
+          }
+        }
+      : { titleBarStyle: 'hiddenInset' as const }),
     ...(windowIcon ? { icon: windowIcon } : {}),
     webPreferences: {
       preload: join(getActiveOutRoot(), 'preload/index.js'),
@@ -422,7 +451,98 @@ function createWindow(): void {
   win.webContents.once('did-finish-load', () => {
     markHotBootOk()
     flushPendingExternalUrls()
+    flushPendingOpenPaths()
   })
+}
+
+/**
+ * Windows 标题栏原生三键（titleBarOverlay）的初始配色。
+ *
+ * 取 main.css 里 dark / light 两套的 `--bg-secondary`（标题栏背景）与 `--text-primary`
+ * （图标颜色）。渲染层 applyTheme() 之后会通过 `app:setTitleBarOverlay` 推真实解析出来的
+ * 颜色（主题预设可能不是默认两套），这里只负责首帧不闪。
+ */
+function resolveTitleBarOverlayColors(): { color: string; symbolColor: string } {
+  let base: 'dark' | 'light' = 'dark'
+  try {
+    const settings = getStore().get('settings') as { theme?: unknown } | undefined
+    if (settings?.theme === 'light') base = 'light'
+  } catch {
+    // 存档还没就绪：用默认 dark
+  }
+  return base === 'light'
+    ? { color: '#f8f8f9', symbolColor: '#36383c' }
+    : { color: '#25272b', symbolColor: '#d8d9db' }
+}
+
+function isExistingFile(target: string): boolean {
+  try {
+    return statSync(target).isFile()
+  } catch {
+    return false
+  }
+}
+
+function isExistingDirectory(target: string): boolean {
+  try {
+    return statSync(target).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function focusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  if (!mainWindow.isVisible()) mainWindow.show()
+  mainWindow.focus()
+}
+
+interface OpenPathTarget {
+  path: string
+  isDirectory: boolean
+  parentDir: string
+}
+
+const pendingOpenPaths: OpenPathTarget[] = []
+
+/** 把「双击文件 / 拖文件夹到图标 / mir://open?path=…」转给渲染层：目录 → 项目，文件 → 项目 + 打开文件。 */
+function openPathInMir(target: OpenPathTarget): void {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoadingMainFrame()) {
+    focusMainWindow()
+    mainWindow.webContents.send('app:open-path', target)
+  } else {
+    pendingOpenPaths.push(target)
+    if (app.isReady() && (!mainWindow || mainWindow.isDestroyed())) {
+      createWindow()
+    }
+  }
+}
+
+function flushPendingOpenPaths(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || pendingOpenPaths.length === 0) return
+  while (pendingOpenPaths.length > 0) {
+    mainWindow.webContents.send('app:open-path', pendingOpenPaths.shift()!)
+  }
+}
+
+/** argv → 打开目标并派发（首次启动与 second-instance 共用同一套解析）。 */
+function dispatchLaunchTargets(argv: readonly string[]): LaunchTarget[] {
+  let targets: LaunchTarget[] = []
+  try {
+    targets = parseLaunchTargets(
+      argv,
+      { isFile: isExistingFile, isDirectory: isExistingDirectory },
+      { appDir: app.getAppPath() }
+    )
+  } catch (error) {
+    console.warn('[launch] parse argv failed:', error)
+  }
+  for (const target of targets) {
+    if (target.kind === 'url') openExternalUrlInMir(target.url)
+    else openPathInMir({ path: target.path, isDirectory: target.isDirectory, parentDir: target.parentDir })
+  }
+  return targets
 }
 
 const pendingExternalUrls: string[] = []
@@ -454,9 +574,11 @@ app.on('open-url', (event, url) => {
   openExternalUrlInMir(url)
 })
 
+// 第二个实例把 argv 转交过来（Windows 上点链接 / 双击文件 / 再跑一次 exe 都走这里）。
+// 有 URL / 路径就打开对应目标；什么都没带（用户只是又点了一次图标）就把窗口拉到前面。
 app.on('second-instance', (_event, argv) => {
-  const url = argv.find(a => a.startsWith('http://') || a.startsWith('https://'))
-  if (url) openExternalUrlInMir(url)
+  const targets = dispatchLaunchTargets(argv)
+  if (!targets.length) focusMainWindow()
 })
 
 function isAuthPopupUrl(rawUrl: string): boolean {
@@ -624,6 +746,8 @@ app.on('web-contents-created', (_event, webContents) => {
 })
 
 app.whenReady().then(async () => {
+  // 没拿到单实例锁：本进程已经 app.quit()，不要再建窗口 / 注册 IPC。
+  if (!hasSingleInstanceLock) return
   // 应用图标：默认 black（纯黑字形，见 shared/appIcon.ts）。
   // 存档尚未落盘 / 老存档存着已下线的 'classic' 时读到脏值 → 归一成默认值。
   let startupAppIcon: unknown
@@ -665,6 +789,9 @@ app.whenReady().then(async () => {
   }
   await initMainPlugins()
   createWindow()
+  // 冷启动时目标参数就在 process.argv 里（Windows「打开方式」/ 拖拽到图标 / 默认浏览器被调用）。
+  // 放在 createWindow 之后：窗口还没 did-finish-load 时目标会进 pending 队列，加载完再派发。
+  dispatchLaunchTargets(process.argv)
   // webview 节流动态裁决（默认可节流 + 每标签「不休眠」开关）
   initWebviewThrottle(() => mainWindow)
   // 存量 acp-chats 旧格式（.json → .jsonl）后台迁移：延迟 20s 启动 + 单飞 + 节流，

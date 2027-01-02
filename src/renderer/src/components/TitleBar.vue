@@ -83,7 +83,7 @@
       </div>
     </template>
 
-    <div class="tl-right" :class="{ collapsed: layout.rightCollapsed }" :style="layout.rightCollapsed ? undefined : { width: rightWidthPx }">
+    <div class="tl-right" :class="{ collapsed: layout.rightCollapsed, 'is-win': isWin }" :style="layout.rightCollapsed ? undefined : { width: rightWidthPx }">
       <div class="tl-right-spacer" />
       <button
         class="tl-btn"
@@ -159,6 +159,9 @@ const firstRowSplitters = computed(() => {
 })
 
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)
+// Windows 上标题栏用 titleBarStyle:'hidden' + titleBarOverlay（Electron 画原生三键，宽度约 138px）：
+// 右侧控件要让开那块区域，否则折叠按钮会被原生按钮盖住点不到。
+const isWin = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent)
 
 /**
  * 左栏折叠时按钮上的黄点：网页 / 浏览器未读 **或** 会话未读（Mirai 主会话、分支会话、
@@ -248,6 +251,10 @@ function stopResize() {
 }
 .tl-left.is-mac {
   padding-left: 78px;
+}
+/* Windows：让开 Electron titleBarOverlay 的原生三键区域（约 138px） */
+.tl-right.is-win {
+  padding-right: 138px;
 }
 .tl-left.collapsed {
   width: auto;

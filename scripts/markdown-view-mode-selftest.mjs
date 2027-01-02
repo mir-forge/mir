@@ -18,6 +18,7 @@
  *
  * 运行：node scripts/markdown-view-mode-selftest.mjs（或 npm run markdown-view-mode:selftest）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,7 +26,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const ESBUILD = join(ROOT, 'node_modules/.bin/esbuild')
+const ESBUILD = resolveEsbuildBin(ROOT)
 const WORK = mkdtempSync(join(tmpdir(), 'mir-md-view-mode-selftest-'))
 
 let passed = 0

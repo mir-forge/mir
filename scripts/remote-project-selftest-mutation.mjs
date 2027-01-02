@@ -37,6 +37,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 /** 闸依赖的源码 + 闸本身，复制到临时目录后注入变异。 */
 const SRC_FILES = [
   'scripts/remote-project-selftest.mjs',
+  // 闸 import 的跨平台 esbuild 解析器（不拷就 ERR_MODULE_NOT_FOUND）
+  'scripts/lib/esbuild-bin.mjs',
   'src/shared/pathMap.ts',
   'src/shared/remoteProject.ts',
   'src/main/remote/anchor.ts',

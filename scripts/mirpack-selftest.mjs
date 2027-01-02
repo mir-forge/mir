@@ -15,6 +15,7 @@
  *  10. 端到端：buildPack → unpackBuffer → inspectImport → applyImport → rollback
  *      + 写入失败自动回滚 + 快照保留最近 5 份 + 黑名单文件永不进包
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -110,7 +111,7 @@ try {
   )
   const outFile = join(work, 'mirpack.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [join(work, 'entry.ts'), '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
     { cwd: root, stdio: 'pipe' }
   )

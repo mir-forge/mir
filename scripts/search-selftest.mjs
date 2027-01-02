@@ -11,6 +11,7 @@
  * 6. search:replace（单条 match、单文件 file、全量 all）
  * 7. search:files（Node 回退枚举 + .gitignore + include/exclude）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
@@ -20,7 +21,7 @@ import { pathToFileURL } from 'node:url'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const SOURCE = join(ROOT, 'src/main/search.ts')
-const ESBUILD = join(ROOT, 'node_modules/.bin/esbuild')
+const ESBUILD = resolveEsbuildBin(ROOT)
 
 async function loadSearchModule() {
   const dir = mkdtempSync(join(tmpdir(), 'mir-search-bundle-'))

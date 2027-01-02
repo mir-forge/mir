@@ -24,6 +24,7 @@
  * 运行：node scripts/assistant-bridge-tools-selftest.mjs（无需先 build）
  * 退出码：全部通过 0，否则 1。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -95,7 +96,7 @@ module.exports = {
 
 const bundlePath = join(work, 'bridge.cjs')
 execFileSync(
-  join(root, 'node_modules/.bin/esbuild'),
+  resolveEsbuildBin(root),
   [
     join(root, 'src/main/assistant/bridge.ts'),
     '--bundle',
@@ -846,7 +847,7 @@ for (const toolName of ['mir_open_file', 'mir_open_diff', 'mir_open_web', 'mir_t
 
 /* 10b. 打包真实渲染进程 src/renderer/src/utils/assistantBridge.ts（stub stores 与 viewNavigation），验证 activateView 调用 */
 const rendererStubDir = join(work, 'renderer-stubs')
-execFileSync('mkdir', ['-p', rendererStubDir])
+mkdirSync(rendererStubDir, { recursive: true }) // 跨平台：Windows 上没有 mkdir 可执行文件
 const rendererStateFile = join(work, 'renderer-state.json')
 writeFileSync(
   join(rendererStubDir, 'shared.cjs'),

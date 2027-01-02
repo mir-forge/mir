@@ -19,6 +19,7 @@
  *
  * 运行：npm run webview-throttle:selftest
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -33,7 +34,7 @@ const work = mkdtempSync(join(tmpdir(), 'mir-webview-throttle-selftest-'))
 const require = createRequire(import.meta.url)
 const rel = (p) => join(root, p)
 const read = (p) => readFileSync(rel(p), 'utf8')
-const esbuild = rel('node_modules/.bin/esbuild')
+const esbuild = resolveEsbuildBin(root)
 
 let passed = 0
 let failed = 0

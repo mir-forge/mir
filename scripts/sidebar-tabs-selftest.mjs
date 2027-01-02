@@ -22,6 +22,7 @@
  *      - 源码锚定：统一 v-for、Mirai 不可拖、插件行 draggable + 2px accent 指示线、store 统一顺序
  *      - 变异自证：把老数据迁移的「追加到末尾」改成「插到最前」，断言必须变红
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -54,7 +55,7 @@ const read = (rel) => readFileSync(join(root, rel), 'utf8')
 const bundleToCjs = (rel, outName) => {
   const outFile = join(work, outName)
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [join(root, rel), '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
     { cwd: root, stdio: 'pipe' }
   )
@@ -65,7 +66,7 @@ const bundleToCjs = (rel, outName) => {
 const bundleFileToCjs = (absFile, outName) => {
   const outFile = join(work, outName)
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [absFile, '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
     { cwd: root, stdio: 'pipe' }
   )
@@ -101,7 +102,7 @@ try {
   /* ───────────────────────── 1. 纯函数 ───────────────────────── */
   const out = join(work, 'sidebarModel.cjs')
   execFileSync(
-    join(root, 'node_modules/.bin/esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, 'src/renderer/src/components/left/sidebarModel.ts'),
       '--bundle',

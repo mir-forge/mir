@@ -111,22 +111,22 @@
             <div class="welcome-sc-item">
               <Icon name="terminal" :size="14" />
               <span>{{ $t('centerPane.scNewTerminal') }}</span>
-              <span class="kbd">⌘T</span>
+              <span class="kbd">{{ modCombo('T') }}</span>
             </div>
             <div class="welcome-sc-item">
               <Icon name="file" :size="14" />
               <span>{{ $t('centerPane.scQuickOpen') }}</span>
-              <span class="kbd">⌘P</span>
+              <span class="kbd">{{ modCombo('P') }}</span>
             </div>
             <div class="welcome-sc-item">
               <Icon name="columns" :size="14" />
               <span>{{ $t('centerPane.scSplit') }}</span>
-              <span class="kbd">⌘\</span>
+              <span class="kbd">{{ modCombo('\\') }}</span>
             </div>
             <div class="welcome-sc-item">
               <Icon name="command" :size="14" />
               <span>{{ $t('centerPane.scCommand') }}</span>
-              <span class="kbd">⌘⇧P</span>
+              <span class="kbd">{{ modCombo('⇧P') }}</span>
             </div>
           </div>
         </div>
@@ -154,6 +154,7 @@
 </template>
 
 <script setup lang="ts">
+import { modCombo } from '../../utils/modKey'
 import { ref, computed, watch, onMounted, onUnmounted, provide } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useProjectStore } from '../../stores/projects'
