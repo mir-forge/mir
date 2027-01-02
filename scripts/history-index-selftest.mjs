@@ -21,6 +21,7 @@
  *
  * 运行：node scripts/history-index-selftest.mjs（无需先 build；纯 Node，node:sqlite 内置）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
@@ -30,7 +31,7 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuild = resolveEsbuildBin(repoRoot)
 
 const work = mkdtempSync(join(tmpdir(), 'mir-history-index-selftest-'))
 const userData = join(work, 'userData')

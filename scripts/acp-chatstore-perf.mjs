@@ -14,6 +14,7 @@
  * 用法：node scripts/acp-chatstore-perf.mjs [--items=10023] [--keep]
  * 退出码 0 = 全部门限通过；1 = 有门限超标。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -32,7 +33,7 @@ import { join } from 'node:path'
 
 const require = createRequire(import.meta.url)
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuild = resolveEsbuildBin(repoRoot)
 
 const args = process.argv.slice(2)
 const argOf = (name, fallback) => {

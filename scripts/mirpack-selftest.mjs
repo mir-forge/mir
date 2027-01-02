@@ -44,6 +44,10 @@ async function check(name, fn) {
   }
 }
 
+/** Windows 上 restoreRoots / resolveLogicalPath 产出本机分隔符（\\），夹具与期望值写的是 POSIX 形态 —— 比较前统一归一化。 */
+const posix = (v) => (typeof v === 'string' ? v.replace(/\\/g, '/') : v)
+const posixDeep = (v) => JSON.parse(JSON.stringify(v), (_k, x) => posix(x))
+
 function assert(cond, message) {
   if (!cond) throw new Error(message || 'assertion failed')
 }
@@ -309,7 +313,7 @@ try {
     )
     assertEqual(toLogicalPath('/tmp/elsewhere/a', roots), null)
     assertEqual(
-      resolveLogicalPath('userData/state/settings.json', roots),
+      posix(resolveLogicalPath('userData/state/settings.json', roots)),
       '/Users/me/Library/Application Support/mir/state/settings.json'
     )
     assertEqual(resolveLogicalPath('../evil', roots), null)
@@ -665,14 +669,15 @@ try {
       d: { e: '/Users/alice/Library/Application Support/mir/assistant-tasks' }
     }
     const round = restoreRoots(substituteRoots(value, roots), roots)
-    assertEqual(round, value)
+    // restoreRoots 用本机 path.sep 还原（Windows 是反斜杠），比较前归一化
+    assertEqual(posixDeep(round), value)
   })
 
   await check('restoreRoots 只替换开头占位符，不误伤正文里的 ${home}', () => {
     const value = { text: 'the token is ${home}', path: '${home}/x' }
     const restored = restoreRoots(value, roots)
     assertEqual(restored.text, 'the token is ${home}')
-    assertEqual(restored.path, '/Users/alice/x')
+    assertEqual(posix(restored.path), '/Users/alice/x')
   })
 
   // -------------------------------------------------------------------------
@@ -1121,12 +1126,12 @@ try {
     // settings：replace → 源机值覆盖
     assertEqual(targetStore.get('settings').theme, 'dark')
     assertEqual(targetStore.get('settings').fontSize, 14)
-    assertEqual(targetStore.get('settings').lastProjectPath, `${targetUserData}/projects`, '占位符已还原为本机 root')
+    assertEqual(targetStore.get('settings').lastProjectPath, join(targetUserData, 'projects'), '占位符已还原为本机 root')
 
     // remote.config：merge-if-absent → 本地已有的键保留，缺失的键补上
     assertEqual(targetStore.get('remote.config').autoConnect, false, '本地已有值保留')
     assertEqual(targetStore.get('remote.config').ownerOnly, true)
-    assertEqual(targetStore.get('remote.config').defaultCwd, `${targetHome}/proj`, '占位符还原')
+    assertEqual(targetStore.get('remote.config').defaultCwd, join(targetHome, 'proj'), '占位符还原')
 
     // 本地独有 store 键 / 本地凭据域完全不动
     assertEqual(targetStore.get('remote.qqCreds'), { appId: 'qq', token: 'local-qq-secret' })
@@ -1144,7 +1149,7 @@ try {
     // projects：本地独有项目保留 + 包内项目追加（路径还原为本机 home 下的路径）
     const projects = targetStore.get('projects')
     assert(projects.some((p) => p.name === 'local-proj'), '本地项目保留')
-    assert(projects.some((p) => p.path === `${targetHome}/proj`), `包内项目应还原路径：${JSON.stringify(projects)}`)
+    assert(projects.some((p) => p.path === join(targetHome, 'proj')), `包内项目应还原路径：${JSON.stringify(projects)}`)
 
     // models 文件：apiKey 保留本地（包里没有），其余 replace
     const models = JSON.parse(readFileSync(join(targetHome, '.mir-harness/config.json'), 'utf8'))

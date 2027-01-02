@@ -367,7 +367,8 @@ try {
   check('全仓只有 lucideIcons.ts 引 lucide-vue-next', (() => {
     const files = walkFiles(join(root, 'src'), ['.ts', '.vue'])
     const hits = files.filter((f) => /from 'lucide-vue-next'/.test(readFileSync(f, 'utf8')))
-    return hits.length === 1 && hits[0].endsWith('components/ui/lucideIcons.ts')
+    // Windows 上 walkFiles 返回的是反斜杠路径，比较前统一成 POSIX 分隔符
+    return hits.length === 1 && hits[0].replace(/\\/g, '/').endsWith('components/ui/lucideIcons.ts')
   })())
 
   const mapBody = (lucideSrc.match(/export const lucideIcons[\s\S]*?=\s*\{([\s\S]*?)\n\}/) || [])[1] || ''

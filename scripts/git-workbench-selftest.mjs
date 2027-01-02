@@ -11,6 +11,7 @@
  *   - resolveConflictText & mergeBranch / mergeAbort / deleteBranch / renameBranch
  */
 
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -21,7 +22,7 @@ import assert from 'node:assert'
 
 const require = createRequire(import.meta.url)
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuild = resolveEsbuildBin(repoRoot)
 
 const work = mkdtempSync(join(tmpdir(), 'mir-git-workbench-selftest-'))
 let checks = 0

@@ -30,7 +30,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+/** esbuild 的 import 说明符不能是 file:// URL（解析不了），Windows 上又不能用反斜杠 —— 统一转 POSIX 分隔符。 */
+const posixPath = (p) => String(p).replace(/\\/g, '/')
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const work = mkdtempSync(join(tmpdir(), 'mir-bridge-tools-selftest-'))
@@ -904,8 +907,8 @@ module.exports = {}
 const rendererEntry = join(work, 'renderer-entry.ts')
 writeFileSync(
   rendererEntry,
-  `import '${join(rendererStubDir, 'shared.cjs').replace(/\\/g, '\\\\')}'
-import { initAssistantBridge, disposeAssistantBridge } from '${join(root, 'src/renderer/src/utils/assistantBridge.ts').replace(/\\/g, '\\\\')}'
+  `import '${posixPath(join(rendererStubDir, 'shared.cjs'))}'
+import { initAssistantBridge, disposeAssistantBridge } from '${posixPath(join(root, 'src/renderer/src/utils/assistantBridge.ts'))}'
 export { initAssistantBridge, disposeAssistantBridge }
 `
 )
@@ -914,7 +917,7 @@ const rendererBundlePath = join(work, 'renderer-bridge.cjs')
 const rendererBuildRunner = join(work, 'build-renderer-bundle.mjs')
 writeFileSync(
   rendererBuildRunner,
-  `import { build } from '${join(root, 'node_modules/esbuild/lib/main.js').replace(/\\/g, '\\\\')}'
+  `import { build } from '${pathToFileURL(join(root, 'node_modules/esbuild/lib/main.js')).href}'
 const stubNs = 'mir-test-stub'
 const stubs = {
   'monaco-editor': 'export const editor = { getEditors: () => [] };',

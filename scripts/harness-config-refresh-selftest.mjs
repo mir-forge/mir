@@ -331,6 +331,9 @@ function buildAgentEnv(configPath, homeDir) {
   const env = { ...process.env }
   for (const key of STRIPPED_ENV_KEYS) delete env[key]
   env.HOME = homeDir
+  // Windows 上 node:os 的 homedir() 取 USERPROFILE（不看 HOME）—— 只设 HOME 的话
+  // agent 会把 session 写到真实用户目录，断言找不到 <homeDir>/.mir-harness/sessions/<id>.json
+  if (process.platform === 'win32') env.USERPROFILE = homeDir
   env.MIR_HARNESS_CONFIG = configPath
   return env
 }

@@ -9,6 +9,7 @@
  * 4. 父子联动（reconcileParentRequirement）：子任务无 working/blocked 但存在 paused 时，父任务同步为 paused(waitingOn: 'user')；rollup.pausedCount 统计正确；子任务恢复后父任务随之恢复
  * 5. cascadeCancel 对处于 paused 的下游依赖任务同样级联取消
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,7 +20,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-task-pause-test-'))
 
 function bundle(relSrc, outName) {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   const out = join(workDir, outName)
   execFileSync(
     esbuild,

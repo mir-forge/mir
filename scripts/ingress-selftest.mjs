@@ -13,6 +13,7 @@
  * 4. `turnFilter.ts`：`wakeKind === 'ingress_event'` 静默策略与 `auto` 模式下的 `__SILENT__` 过滤
  * 5. `schedulerCore.ts`：HTTP `POST /hooks/ingress`（401 拒绝无效 Token、200 入队、429 限流、discovery 文件 0o600 权限）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,7 +24,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-ingress-selftest-'))
 
 function bundle(relSrc, outName) {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   const out = join(workDir, outName)
   execFileSync(
     esbuild,

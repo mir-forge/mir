@@ -9,6 +9,7 @@
  * 4. Outbox 去重、指数退避与失败上限
  * 5. 长期记忆预算守卫（字符/条数超限拒绝）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,7 +20,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-assistant-tasks-test-'))
 
 function bundle(relSrc, outName, extraArgs = []) {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   const out = join(workDir, outName)
   execFileSync(
     esbuild,

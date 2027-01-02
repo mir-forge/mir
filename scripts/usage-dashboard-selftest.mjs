@@ -41,6 +41,7 @@
  *   MIR_USAGE_SELFTEST_NO_MUTATION=1 node scripts/usage-dashboard-selftest.mjs   # 只跑主闸
  *   node scripts/usage-dashboard-selftest.mjs --mutation  # 只跑变异自证
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import Module, { createRequire } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -53,7 +54,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // 渲染器 store 的 bundle 里 vue / pinia 是 external，需要能从仓库 node_modules 解析
 process.env.NODE_PATH = join(repoRoot, 'node_modules')
 Module._initPaths?.()
-const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuild = resolveEsbuildBin(repoRoot)
 const ARGS = new Set(process.argv.slice(2))
 const MUTATION_ONLY = ARGS.has('--mutation')
 const NO_MUTATION = process.env.MIR_USAGE_SELFTEST_NO_MUTATION === '1' || MUTATION_ONLY

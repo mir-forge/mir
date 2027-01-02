@@ -9,6 +9,7 @@
  *  5. Ed25519 签名与验签（正确签名通过、篡改内容拒绝、缺签名拒绝）。
  */
 
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import * as assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import * as crypto from 'node:crypto'
@@ -30,7 +31,7 @@ function sha256(buf) {
 
 // 用 esbuild 将纯函数模块 src/main/aboutPanel.ts 编译到临时目录，直接测真实源码
 function loadAboutPanelModule(tmpRoot) {
-  const esbuildBin = path.join(ROOT, 'node_modules', '.bin', 'esbuild')
+  const esbuildBin = resolveEsbuildBin(ROOT)
   const outFile = path.join(tmpRoot, 'aboutPanel.cjs')
   execFileSync(
     esbuildBin,

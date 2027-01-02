@@ -120,7 +120,8 @@ function bundlePlugins({ tag, mutate }) {
   }
   const mainDir = join(root, 'src/main')
   const rewritten = mutated.replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_m, a, spec, b) => {
-    return `${a}${resolve(mainDir, spec)}${b}`
+    // Windows 上 resolve() 给的是反斜杠路径，写进单引号 import 里会被当成转义序列（\a、\m…）→ esbuild 解析失败；统一转 POSIX 分隔符
+    return `${a}${resolve(mainDir, spec).replace(/\\/g, '/')}${b}`
   })
   const tsPath = join(work, `plugins-${tag}.ts`)
   writeFileSync(tsPath, rewritten)

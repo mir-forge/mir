@@ -1506,10 +1506,11 @@ try {
   {
     check(
       'P8-0 resolveRemoteGrepPath 与 Pi 内置 resolveToCwd 同语义（相对→绝对、绝对原样、空→base）',
-      resolveRemoteGrepPath('src', '/anchor') === '/anchor/src' &&
-        resolveRemoteGrepPath('.', '/anchor') === '/anchor' &&
-        resolveRemoteGrepPath('./a.ts', '/anchor') === '/anchor/a.ts' &&
-        resolveRemoteGrepPath('/remote/root/x', '/anchor') === '/remote/root/x' &&
+      // resolveRemoteGrepPath 内部走 node:path.resolve —— Windows 上会把 '/anchor' 解析成 'D:\\anchor'
+      resolveRemoteGrepPath('src', '/anchor') === resolve('/anchor/src') &&
+        resolveRemoteGrepPath('.', '/anchor') === resolve('/anchor') &&
+        resolveRemoteGrepPath('./a.ts', '/anchor') === resolve('/anchor/a.ts') &&
+        resolveRemoteGrepPath('/remote/root/x', '/anchor') === resolve('/remote/root/x') &&
         resolveRemoteGrepPath('', '/anchor') === '/anchor' &&
         resolveRemoteGrepPath(undefined, '/anchor') === '/anchor',
       JSON.stringify([
@@ -1540,30 +1541,31 @@ try {
     await run({ pattern: 'x', path: 'src' }, { cwd: '/anchor' })
     check(
       'P8-1 grep 传相对路径 "src" 时发出去的是解析后的绝对锚点路径',
-      sent[0][1].path === '/anchor/src',
+      sent[0][1].path === resolve('/anchor/src'),
       String(sent[0][1].path)
     )
     await run({ pattern: 'x', path: '.' }, { cwd: '/anchor' })
-    check('P8-2 grep 传 "." 时发出去的是锚点绝对路径（不是 "."）', sent[1][1].path === '/anchor', String(sent[1][1].path))
+    check('P8-2 grep 传 "." 时发出去的是锚点绝对路径（不是 "."）', sent[1][1].path === resolve('/anchor'), String(sent[1][1].path))
     await run({ pattern: 'x', path: './a.ts' }, { cwd: '/anchor' })
-    check('P8-3 grep 传 "./a.ts" 时解析成 /anchor/a.ts', sent[2][1].path === '/anchor/a.ts', String(sent[2][1].path))
+    check('P8-3 grep 传 "./a.ts" 时解析成 /anchor/a.ts', sent[2][1].path === resolve('/anchor/a.ts'), String(sent[2][1].path))
     await run({ pattern: 'x', path: 'src' }, { cwd: '/anchor/sub' })
     check(
       'P8-4 相对路径按 ctx.cwd（会话当前 cwd）解析，而不是建工具时的 cwd',
-      sent[3][1].path === '/anchor/sub/src',
+      sent[3][1].path === resolve('/anchor/sub/src'),
       String(sent[3][1].path)
     )
     await run({ pattern: 'x' }, { cwd: '/anchor/sub' })
-    check('P8-5 省略 path 时回落 ctx.cwd', sent[4][1].path === '/anchor/sub', String(sent[4][1].path))
+    check('P8-5 省略 path 时回落 ctx.cwd', sent[4][1].path === resolve('/anchor/sub'), String(sent[4][1].path))
     await run({ pattern: 'x', path: '/root/projects/demo/src' }, { cwd: '/anchor' })
     check(
       'P8-6 远程绝对路径原样透传（不被拼上锚点）',
-      sent[5][1].path === '/root/projects/demo/src',
+      sent[5][1].path === resolve('/root/projects/demo/src'),
       String(sent[5][1].path)
     )
     check(
       'P8-7 所有 grep 请求都带 sessionId 且 path 全是绝对路径',
-      sent.every(([m, p]) => m === 'mir/remote/grep' && p.sessionId === 's1' && String(p.path).startsWith('/')),
+      // Windows 上绝对路径形如 'D:\\anchor\\src'，不能只认前导 '/'
+      sent.every(([m, p]) => m === 'mir/remote/grep' && p.sessionId === 's1' && /^(\/|[A-Za-z]:[\\/])/.test(String(p.path))),
       JSON.stringify(sent.map(([, p]) => p.path))
     )
   }

@@ -1,0 +1,9 @@
+# 统一使用 LF 行尾。
+#
+# 为什么必须写死：windows-latest runner 默认 core.autocrlf=true，检出时会把文本文件
+# 转成 CRLF，而仓库里几十条 selftest 是「源码锚定」式的（`indexOf('\n}\n')`、
+# `sliceBetween(src, 'function x(', '\n}\n')`、模板串截取 `'`\n\nfunction ...'` 等），
+# 全部假设 LF —— CRLF 会让它们在 Windows 上集体失配（2027-01-02 dev-0.3.182 首次
+# windows-latest 实测：26 条 selftest 红，其中 10 条由此引起）。
+# 仓库索引里的 520 个文本文件本来就是 LF，加这条不会触发任何 renormalize。
+* text=auto eol=lf

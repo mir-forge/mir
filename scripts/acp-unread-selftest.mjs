@@ -55,6 +55,14 @@ process.env.NODE_PATH = join(resolve(dirname(fileURLToPath(import.meta.url)), '.
 Module._initPaths?.()
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+/**
+ * 主进程 cwdKey() 会先 path.resolve 再统一成正斜杠 —— Windows 上 '/repo/app' 会被解析成
+ * 'D:/repo/app'（带盘符），所以主进程侧断言的期望 cwd 必须按本机 resolve 走一遍。
+ */
+const resolveCwd = (p) => resolve(p).replace(/\\/g, '/')
+const REPO_APP = resolveCwd('/repo/app')
+const HOME_WS = resolveCwd('/home/u/.mir/assistant-workspace')
 const work = mkdtempSync(join(tmpdir(), 'mir-acp-unread-selftest-'))
 const require = createRequire(import.meta.url)
 const esbuild = resolveEsbuildBin(root)
@@ -614,18 +622,18 @@ try {
         : undefined
     )
     m.bumpUnread({ sessionId: 'sess-cwd' })
-    assert.equal(m.getUnreadSnapshot().entries[0].cwd, '/repo/app')
+    assert.equal(m.getUnreadSnapshot().entries[0].cwd, REPO_APP)
 
     // 解析器失联（会话已移出内存 + 历史查不到）→ 第二次 bump 不能把 cwd 抹成 ''
     m.setUnreadMetaResolver(() => undefined)
     m.bumpUnread({ sessionId: 'sess-cwd' })
     const entry = m.getUnreadSnapshot().entries[0]
-    assert.equal(entry.cwd, '/repo/app', 'cwd 不能被抹成空串')
+    assert.equal(entry.cwd, REPO_APP, 'cwd 不能被抹成空串')
     assert.equal(entry.count, 2)
     assert.equal(entry.agentId, 'mir-harness')
     assert.equal(entry.role, 'assistant-main')
     // 项目行聚合依然命中（这就是验收里「数字从项目行跑到 Mirai 行 / Dock」的复现点）
-    assert.equal(totalUnreadForCwd(m.getUnreadSnapshot().entries, '/repo/app'), 2)
+    assert.equal(totalUnreadForCwd(m.getUnreadSnapshot().entries, REPO_APP), 2)
   })
 
   check('主进程：会话已移除时迟到的 prompt-end 不新建记录（N7 竞态）', () => {
@@ -657,7 +665,7 @@ try {
     assert.equal(snapshot.entries.length, 1)
     assert.equal(snapshot.entries[0].sessionId, 'sess-main')
     assert.equal(snapshot.entries[0].count, 2)
-    assert.equal(snapshot.entries[0].cwd, '/repo/app')
+    assert.equal(snapshot.entries[0].cwd, REPO_APP)
     assert.equal(snapshot.total, 2)
   })
 
@@ -743,7 +751,7 @@ try {
     assert.deepEqual([...byId.keys()].sort(), ['old1', 'old2'], '历史里已不存在的 gone 必须被裁掉')
     assert.equal(byId.get('old1').origin, 'assistant', 'origin 必须从 history 回填')
     assert.equal(byId.get('old1').role, 'assistant-branch')
-    assert.equal(byId.get('old2').cwd, '/home/u/.mir/assistant-workspace', '空 cwd 必须从 history 回填')
+    assert.equal(byId.get('old2').cwd, HOME_WS, '空 cwd 必须从 history 回填')
     assert.equal(byId.get('old2').role, 'assistant-main')
     // 回填后按新口径过滤：old1（origin=assistant）不计，old2（主会话）计
     assert.equal(isUnreadCountable(byId.get('old1'), { now: 20 }), false)

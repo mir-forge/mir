@@ -10,6 +10,7 @@
  *    truncated / originalChars spill 元信息；
  * 3. Session ↔ Task 双向反查（executorSessionId -> linkedTaskIds）。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,7 +21,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-chain-of-recall-test-'))
 
 function bundle(relSrc, outName) {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   const out = join(workDir, outName)
   execFileSync(
     esbuild,

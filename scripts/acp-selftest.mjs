@@ -16,6 +16,7 @@
  * beyond the ACP SDK and Node builtins.
  */
 
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -464,7 +465,7 @@ async function main() {
     await step('normalizeGeneratedTitle rejects dirty JSON and extracts valid title', async () => {
       const workDir = mkdtempSync(join(tmpdir(), 'mir-title-gen-test-'))
       try {
-        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const esbuild = resolveEsbuildBin(repoRoot)
         const out = join(workDir, 'titleGenerator.mjs')
         execFileSync(
           esbuild,
@@ -569,7 +570,7 @@ async function main() {
     await step('assistant-main never stores or inherits a title while branch/worker keep titles', async () => {
       const workDir = mkdtempSync(join(tmpdir(), 'mir-main-title-test-'))
       try {
-        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const esbuild = resolveEsbuildBin(repoRoot)
         const mockStorePath = join(workDir, 'mockStore.mjs')
         const patchedHistorySrc = join(workDir, 'history-src.ts')
         const out = join(workDir, 'history.mjs')
@@ -737,7 +738,7 @@ export function getStore() {
     await step('commandPath non-blocking getShellPath + chatStore hasNonEmptyChatSnapshot', async () => {
       const workDir = mkdtempSync(join(tmpdir(), 'mir-perf-helpers-test-'))
       try {
-        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const esbuild = resolveEsbuildBin(repoRoot)
         const cmdOut = join(workDir, 'commandPath.mjs')
         execFileSync(
           esbuild,
@@ -826,7 +827,7 @@ export function getStore() {
     await step('sessionManager fast-resume path, fallback to loadSession, and loading monitor throttle', async () => {
       const workDir = mkdtempSync(join(tmpdir(), 'mir-load-fastpath-test-'))
       try {
-        const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+        const esbuild = resolveEsbuildBin(repoRoot)
         const out = join(workDir, 'mcp.mjs')
         execFileSync(
           esbuild,

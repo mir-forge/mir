@@ -189,7 +189,9 @@ function main() {
     typeof resolvePluginProtocolPath === 'function' && typeof isSafePluginId === 'function'
   )
 
-  const pluginsDir = '/tmp/mir-entry-selftest/userData/plugins'
+  // 产品侧 resolvePluginProtocolPath 走 node:path.resolve —— Windows 上 '/tmp/...' 会带盘符，
+  // 夹具目录也要先 resolve，join 出来的期望值才和产品一致
+  const pluginsDir = resolve('/tmp/mir-entry-selftest/userData/plugins')
 
   // pluginId = '..'（new URL('mir-plugin://../x').hostname === '..'）必须被明确拒绝
   const dotdot = resolvePluginProtocolPath(pluginsDir, '..', '/mir-state.json')

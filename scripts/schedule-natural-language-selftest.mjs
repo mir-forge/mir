@@ -14,6 +14,7 @@
  * 9. 反向翻译 describeScheduleJob（中英文）与 computeNextCronRuns
  * 10. ScheduleStore 持久化 naturalExpr（创建/更新/清空）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +25,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-schedule-nl-test-'))
 
 function bundle(relSrc, outName) {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   const out = join(workDir, outName)
   execFileSync(
     esbuild,

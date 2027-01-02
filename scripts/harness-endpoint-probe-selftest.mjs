@@ -10,6 +10,7 @@
  * 运行：node scripts/harness-endpoint-probe-selftest.mjs
  * 退出码 0 = 全过，1 = 有失败。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -38,7 +39,7 @@ watchdog.unref?.()
 
 function bundleModule() {
   execFileSync(
-    join(root, 'node_modules', '.bin', 'esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, 'src', 'main', 'acp', 'harnessProbe.ts'),
       '--bundle',

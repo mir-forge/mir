@@ -15,6 +15,7 @@
  *    - 自定义异步 `semanticClassifier` 钩子覆盖行为（含自动补齐 speculativePrompt）
  * 4. 合法 Webhook 场景向后兼容放行 + 重复风暴拦截
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,7 +26,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'mir-trigger-router-test-'))
 
 function bundle(relSrc, outName) {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   const out = join(workDir, outName)
   execFileSync(
     esbuild,

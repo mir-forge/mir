@@ -109,6 +109,12 @@ function prepare(root) {
     path.join(repoRoot, 'scripts', 'pty-spawn-selftest.mjs'),
     path.join(root, 'scripts', 'pty-spawn-selftest.mjs')
   )
+  // 闸脚本 import 了跨平台 esbuild 解析器（scripts/lib/esbuild-bin.mjs），夹具里也要有一份
+  fs.mkdirSync(path.join(root, 'scripts', 'lib'), { recursive: true })
+  fs.copyFileSync(
+    path.join(repoRoot, 'scripts', 'lib', 'esbuild-bin.mjs'),
+    path.join(root, 'scripts', 'lib', 'esbuild-bin.mjs')
+  )
   for (const rel of SRC_FILES) {
     fs.copyFileSync(path.join(repoRoot, rel), path.join(root, rel))
   }

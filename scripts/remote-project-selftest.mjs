@@ -521,7 +521,8 @@ try {
   const anchorPath = anchorDirPath(KEY_A, '/fake/home')
   check(
     'P2-5 锚点落在 .mir/remote-projects 下（受保护后缀）',
-    anchorPath === '/fake/home/.mir/remote-projects/' + nameA,
+    // anchorDirPath 走 node:path.join —— Windows 上分隔符是反斜杠
+    anchorPath === join('/fake/home', '.mir/remote-projects', nameA),
     anchorPath
   )
   const resourcesSrc = readFileSync(join(root, 'src/shared/resources.ts'), 'utf8')

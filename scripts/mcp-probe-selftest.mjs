@@ -21,6 +21,7 @@
  * 运行：node scripts/mcp-probe-selftest.mjs
  * 退出码 0 = 全过，1 = 有失败。
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -57,7 +58,7 @@ const EXPECTED_MAX_CONCURRENT = 2
 
 function bundleModule() {
   execFileSync(
-    join(root, 'node_modules', '.bin', 'esbuild'),
+    resolveEsbuildBin(root),
     [
       join(root, 'src', 'main', 'acp', 'mcpProbe.ts'),
       '--bundle',

@@ -16,6 +16,7 @@
  *
  * 运行：node scripts/perf-quickwin-renderer-selftest.mjs
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -556,7 +557,7 @@ async function testMainChatStore() {
   console.log('\n[F3] 主进程 chatStore：窗口读取 + preserveHeadCount 拼回头部')
   const workDir = mkdtempSync(join(tmpdir(), 'mir-perf-quickwin-'))
   try {
-    const esbuild = join(ROOT, 'node_modules', '.bin', 'esbuild')
+    const esbuild = resolveEsbuildBin(ROOT)
     const mockElectronPath = join(workDir, 'mockElectron.mjs')
     const out = join(workDir, 'chatStore.mjs')
     writeFileSync(mockElectronPath, `export const app = { getPath: () => ${JSON.stringify(workDir)} };\n`)

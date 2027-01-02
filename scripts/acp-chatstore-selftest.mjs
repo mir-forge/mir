@@ -55,6 +55,7 @@
  *
  * 用法：node scripts/acp-chatstore-selftest.mjs（仓库根目录，无需构建）
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -76,7 +77,7 @@ import assert from 'node:assert/strict'
 
 const require = createRequire(import.meta.url)
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuild = resolveEsbuildBin(repoRoot)
 
 const work = mkdtempSync(join(tmpdir(), 'mir-acp-chatstore-selftest-'))
 const userData = join(work, 'userData')

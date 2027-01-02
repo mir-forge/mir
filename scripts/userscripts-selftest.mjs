@@ -17,6 +17,7 @@
  * 全部通过退出 0，否则退出 1。无网络、无登录。
  */
 
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +28,7 @@ import assert from 'node:assert'
 
 const require = createRequire(import.meta.url)
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const esbuild = join(repoRoot, 'node_modules', '.bin', 'esbuild')
+const esbuild = resolveEsbuildBin(repoRoot)
 
 const work = mkdtempSync(join(tmpdir(), 'mir-userscripts-selftest-'))
 let checks = 0

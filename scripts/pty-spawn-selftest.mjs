@@ -33,6 +33,7 @@
  * `if (present.errno === '-' || !fs.existsSync(...))` 的写法对这个场景恒真，会谎报绿灯。
  */
 
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { spawnSync } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -184,7 +185,7 @@ function checkHelperPathArithmetic(asar, opts = {}) {
     fail('src/main/ptyHelperPath.ts 不存在，无法校 helperPath 算术')
     return
   }
-  const esbuildBin = path.join(repoRoot, 'node_modules', '.bin', 'esbuild')
+  const esbuildBin = resolveEsbuildBin(repoRoot)
   if (!fs.existsSync(esbuildBin)) {
     note('helperPath arithmetic: SKIP (找不到 esbuild)')
     return

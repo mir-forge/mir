@@ -8,6 +8,7 @@
  *
  * 运行：node scripts/harness-models-test.mjs
  */
+import { resolveEsbuildBin } from './lib/esbuild-bin.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -20,7 +21,7 @@ const workDir = mkdtempSync(join(tmpdir(), 'harness-models-test-'))
 const bundlePath = join(workDir, 'harnessModels.mjs')
 
 function bundleModule() {
-  const esbuild = join(root, 'node_modules', '.bin', 'esbuild')
+  const esbuild = resolveEsbuildBin(root)
   execFileSync(
     esbuild,
     [
