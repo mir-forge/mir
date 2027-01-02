@@ -135,7 +135,7 @@ const repoDir = join(work, 'test-repo')
     assert.strictEqual(readText(join(repoDir, 'a.txt')), 'line1\nline2\n')
 
     await gitMod.gitStashApply(repoDir, 0)
-    assert.strictEqual(readFileSync(join(repoDir, 'a.txt'), 'utf8'), 'stashed content\n')
+    assert.strictEqual(readText(join(repoDir, 'a.txt')), 'stashed content\n')
     await gitMod.gitDiscardFiles(repoDir, ['a.txt'])
     await gitMod.gitStashDrop(repoDir, 0)
     const afterDrop = await gitMod.gitStashList(repoDir)
