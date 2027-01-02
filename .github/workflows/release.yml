@@ -75,9 +75,9 @@ jobs:
       # Guards failures that are invisible until runtime and have each shipped
       # once: a channel mix-up (dev build packed as MIR.app would install over
       # the user's stable app) and a non-executable node-pty spawn-helper
-      # (breaks every terminal). See scripts/verify-package.sh.
+      # (breaks every terminal). See scripts/verify-package.mjs.
       - name: Verify package
-        run: bash scripts/verify-package.sh release
+        run: node scripts/verify-package.mjs release
 
       - name: Build incremental hot-update bundle
         env:
@@ -144,3 +144,72 @@ jobs:
             [ -f "$f" ] && HOT_FILES+=("$f")
           done
           gh release upload "$TAG" release/*.dmg release/*-mac.zip release/*-mac.zip.blockmap "${HOT_FILES[@]}" --clobber
+
+  # Windows 打包（与 build-mac 并行）。
+  #
+  # 与 macOS job 的差异：
+  #   - 不跑 `npm run selftest`（其中多条脚本是 POSIX-only，Windows 上会红；
+  #     Windows 的 selftest 白名单是后续 I 块的 scripts/win-selftest.mjs）；
+  #   - 不跑 pty-spawn source-only gate（`VAR=1 npm run …` 是 POSIX 前缀赋值语法）；
+  #   - 打包前先执行 scripts/fetch-mingit.mjs 把 MinGit 拉到 resources/mingit，
+  #     否则 build.win.extraResources 的 {from: resources/mingit} 会被 electron-builder
+  #     静默跳过（只 warn），包里的终端 / Agent shell 就没了 git；
+  #   - 热更新包只在 build-mac 里构建一次（与平台无关），这里只上传 Windows 产物。
+  build-win:
+    runs-on: windows-latest
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # 裸写的 @ 会被 vue-i18n 当成链接消息语法而在渲染期抛错（整页白屏）
+      - name: Check i18n messages
+        run: npm run i18n:check
+
+      # 下载 Git for Windows MinGit → sha256 校验 → 解压到 resources/mingit（GPLv2，附 LICENSE.txt）
+      - name: Fetch bundled MinGit
+        run: node scripts/fetch-mingit.mjs
+
+      - name: Build & package (Windows)
+        run: npm run build && npx electron-builder --win --x64 --publish=never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 校验 Windows 产物：nsis + portable 都在、产物名无空格且符合通道前缀、
+      # win-unpacked 里带着 resources/mingit（含 LICENSE.txt）与 asarUnpack 出来的 conpty。
+      - name: Verify package (Windows)
+        run: node scripts/verify-package.mjs release
+
+      - name: Upload artifacts to release (Windows)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          # 与 build-mac 并行跑，release 可能已被对方创建，也可能两边同时创建
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --generate-notes --target "$GITHUB_SHA" 2>/dev/null \
+            || gh release view "$TAG" >/dev/null 2>&1 \
+            || true
+          shopt -s nullglob
+          WIN_FILES=(release/*-win-x64*.exe)
+          if [ "${#WIN_FILES[@]}" -eq 0 ]; then
+            echo "::error::no Windows artifacts found in release/"
+            exit 1
+          fi
+          gh release upload "$TAG" "${WIN_FILES[@]}" --clobber

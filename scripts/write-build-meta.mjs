@@ -10,6 +10,7 @@
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const ROOT = process.cwd()
 const OUT_DIR = path.join(ROOT, 'out')
@@ -120,7 +121,10 @@ export function writeBuildMeta(rootDir = ROOT, outDir = OUT_DIR) {
   return meta
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 注意：不能写成 `import.meta.url === \`file://${process.argv[1]}\`` ——
+// Windows 上 argv[1] 是 `C:\…\write-build-meta.mjs`，拼出来的 `file://C:\…` 永远不等于
+// import.meta.url（`file:///C:/…`），build-meta.json 会被静默跳过不写。
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const meta = writeBuildMeta()
   console.log(`[build-meta] version=${meta.version} channel=${meta.channel} runtimeHash=${meta.runtimeHash.slice(0, 12)} vendorHash=${meta.vendorHash.slice(0, 12)}`)
 }
