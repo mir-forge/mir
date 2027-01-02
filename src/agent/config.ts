@@ -5,20 +5,22 @@
  * 新建会话即可生效，不需要重启 agent 进程。
  *
  * 与主进程侧（src/main/acp/harnessConfig.ts）读同一个文件、走同一套
- * normalizeHarnessConfig()，保证设置界面里看到的就是 agent 实际使用的配置。
+ * normalizeHarnessConfig() 与 applyHarnessEnvOverrides()，保证设置界面里看到的就是
+ * agent 实际使用的配置。环境变量覆盖只有 shared/harness.ts 一份实现。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   DEFAULT_HARNESS_CONFIG,
-  HARNESS_API_BASE_ENV,
-  HARNESS_API_KEY_ENV,
   HARNESS_CONFIG_ENV,
   HARNESS_CONFIG_FILE_NAME,
   HARNESS_DIR_NAME,
-  HARNESS_MODEL_ENV,
+  applyHarnessEnvOverrides,
+  findHarnessModel,
+  harnessModelKey,
   harnessModelLabel,
+  isLegacyHarnessConfig,
   normalizeHarnessConfig,
   resolveHarnessModel
 } from '../shared/harness'
@@ -43,43 +45,6 @@ export function harnessConfigPath(env: NodeJS.ProcessEnv = process.env): string 
   return join(homedir(), HARNESS_DIR_NAME, HARNESS_CONFIG_FILE_NAME)
 }
 
-/** 默认配置的副本：models 是数组，避免调用方改到共享的 DEFAULT_HARNESS_CONFIG */
-function defaultHarnessConfig(): HarnessConfig {
-  return {
-    ...DEFAULT_HARNESS_CONFIG,
-    models: DEFAULT_HARNESS_CONFIG.models.map((model) => ({ ...model }))
-  }
-}
-
-/**
- * 应用字段级环境变量覆盖。
- *
- * 模型被覆盖时要保证它出现在 models 里，否则下拉框 / 展示名都找不到它；
- * 与主进程侧保持同一行为。
- */
-export function applyHarnessEnvOverrides(
-  config: HarnessConfig,
-  env: NodeJS.ProcessEnv = process.env
-): HarnessConfig {
-  const next: HarnessConfig = { ...config }
-
-  const apiBase = env[HARNESS_API_BASE_ENV]?.trim()
-  if (apiBase) next.apiBase = apiBase
-
-  const apiKey = env[HARNESS_API_KEY_ENV]?.trim()
-  if (apiKey) next.apiKey = apiKey
-
-  const model = env[HARNESS_MODEL_ENV]?.trim()
-  if (model) {
-    next.model = model
-    if (!next.models.some((item) => item.id === model)) {
-      next.models = [{ id: model, name: model }, ...next.models]
-    }
-  }
-
-  return next
-}
-
 /**
  * 读取配置。
  *
@@ -89,13 +54,24 @@ export function applyHarnessEnvOverrides(
 export function loadHarnessConfig(env: NodeJS.ProcessEnv = process.env): LoadedHarnessConfig {
   const path = harnessConfigPath(env)
   const exists = existsSync(path)
-  const fallback = applyHarnessEnvOverrides(defaultHarnessConfig(), env)
+  const fallback = applyHarnessEnvOverrides(normalizeHarnessConfig(undefined), env)
 
   if (!exists) return { config: fallback, path, exists }
 
   try {
     const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return { config: applyHarnessEnvOverrides(normalizeHarnessConfig(raw), env), path, exists }
+    const config = normalizeHarnessConfig(raw)
+    if (isLegacyHarnessConfig(raw)) {
+      try {
+        // 首次读到旧版（v1 扁平结构）配置：自动迁移落盘并保留原文件为 .bak（已存在则不覆盖）
+        const backup = `${path}.bak`
+        if (!existsSync(backup)) copyFileSync(path, backup)
+        writeConfigAtomic(path, config)
+      } catch {
+        // 迁移落盘失败（只读目录等）：仍按迁移后的内存配置工作
+      }
+    }
+    return { config: applyHarnessEnvOverrides(config, env), path, exists }
   } catch (error) {
     return {
       config: fallback,
@@ -106,22 +82,82 @@ export function loadHarnessConfig(env: NodeJS.ProcessEnv = process.env): LoadedH
   }
 }
 
-/** ACP 会话配置项里的模型下拉选项（value = 模型 id，name = 展示名） */
-export function modelChoices(config: HarnessConfig): { value: string; name: string }[] {
-  return config.models.map((model) => ({ value: model.id, name: harnessModelLabel(model) }))
+/** 原子写入配置（先写临时文件再 rename），避免写坏用户已有配置 */
+function writeConfigAtomic(path: string, config: HarnessConfig): void {
+  const payload = `${JSON.stringify(config, null, 2)}\n`
+  mkdirSync(dirname(path), { recursive: true })
+  const temp = `${path}.tmp-${process.pid}`
+  writeFileSync(temp, payload, 'utf8')
+  renameSync(temp, path)
+}
+
+/** 会话模型下拉里的分组选项（按供应商分组，value 为复合键 providerId::modelId） */
+export interface ModelChoiceGroup {
+  group: string
+  options: { value: string; name: string }[]
 }
 
 /**
- * 解析某个会话当前模型实际要用的接口地址与密钥。
+ * ACP 会话配置项里的模型下拉选项（分组形态，optgroup 按供应商）。
+ * 只列出启用中且有模型的供应商；展示名受供应商「模型显示名带前缀」开关控制。
+ */
+export function modelChoiceGroups(config: HarnessConfig): ModelChoiceGroup[] {
+  const groups: ModelChoiceGroup[] = []
+  for (const provider of config.providers) {
+    if (!provider.enabled) continue
+    const options = provider.models
+      .filter((model) => model.id.trim())
+      .map((model) => ({
+        value: harnessModelKey(provider.id, model.id),
+        name: harnessModelLabel(model, provider)
+      }))
+    if (options.length === 0) continue
+    groups.push({ group: provider.name || provider.id, options })
+  }
+  return groups
+}
+
+/** 展平后的模型选项（value = 复合键） */
+export function modelChoices(config: HarnessConfig): { value: string; name: string; group?: string }[] {
+  const out: { value: string; name: string; group?: string }[] = []
+  for (const entry of modelChoiceGroups(config)) {
+    for (const option of entry.options) out.push({ ...option, group: entry.group })
+  }
+  return out
+}
+
+/** 默认模型在会话 / 下拉里使用的键 */
+export function defaultModelChoiceValue(config: HarnessConfig): string {
+  return harnessModelKey(config.defaultModel.providerId, config.defaultModel.modelId)
+}
+
+/**
+ * 归一化会话里保存的模型引用：能解析到启用中的 provider+model 就转成复合键，
+ * 否则（模型被删 / provider 被禁用 / 旧会话纯 id 已不存在）回落到默认模型复合键。
+ */
+export function normalizeSessionModelKey(config: HarnessConfig, raw: unknown): string {
+  const requested = typeof raw === 'string' ? raw.trim() : ''
+  if (requested) {
+    const found = findHarnessModel(config, requested)
+    if (found && found.provider.enabled) {
+      return harnessModelKey(found.provider.id, found.model.id)
+    }
+  }
+  return defaultModelChoiceValue(config)
+}
+
+/**
+ * 解析某个会话当前模型实际要用的供应商 / 接口地址与密钥。
  *
- * modelId 为空或不在 config.models 里时回落到配置的默认模型，避免会话带着
- * 一个被用户从列表里删掉的 id 去发请求。
+ * modelKey 接受复合键 `providerId::modelId`（也兼容旧的纯 model id）；
+ * 为空、不在启用列表里或指向已删除 / 禁用的供应商时回落到默认模型，再回落第一个可用模型，
+ * 避免会话带着一个死 id 去发请求。
  */
 export function resolveModelForSession(
   config: HarnessConfig,
-  modelId: string
+  modelKey: string
 ): ResolvedHarnessModel {
-  const requested = modelId.trim()
-  const target = requested && config.models.some((item) => item.id === requested) ? requested : config.model
-  return resolveHarnessModel(config, target)
+  return resolveHarnessModel(config, modelKey)
 }
+
+export { DEFAULT_HARNESS_CONFIG }

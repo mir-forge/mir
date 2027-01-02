@@ -9,6 +9,8 @@
  * 方便用独立脚本单测。
  */
 
+import type { HarnessReasoningEffort } from './harness'
+
 /** 接口格式：决定下拉里怎么提示用户「拉取到了什么」。 */
 export type HarnessModelFormat = 'openai' | 'anthropic' | 'google' | 'ollama' | 'generic'
 
@@ -44,6 +46,8 @@ export interface HarnessModelDiscoveryResult {
 export interface HarnessModelDiscoveryInput {
   apiBase: string
   apiKey?: string
+  /** 供应商协议类型（可选）：指定后优先按该协议的端点探测 */
+  providerType?: 'openai-compat' | 'anthropic' | 'google' | 'ollama'
   /** 单次请求超时，默认 8s。 */
   timeoutMs?: number
 }
@@ -196,7 +200,11 @@ export interface ModelEndpointCandidate {
  * 按接口地址推断候选端点，按「最可能成功」排序。
  * 调用方最多只会请求前 MAX_ATTEMPTS 个。
  */
-export function modelEndpointCandidates(apiBase: string, apiKey?: string): ModelEndpointCandidate[] {
+export function modelEndpointCandidates(
+  apiBase: string,
+  apiKey?: string,
+  providerType?: 'openai-compat' | 'anthropic' | 'google' | 'ollama'
+): ModelEndpointCandidate[] {
   const base = trimSlashes(apiBase)
   const candidates: ModelEndpointCandidate[] = []
   const key = apiKey?.trim() ?? ''
@@ -213,10 +221,13 @@ export function modelEndpointCandidates(apiBase: string, apiKey?: string): Model
   const anthropicHeaders: Record<string, string> = { 'anthropic-version': '2023-06-01' }
   if (key) anthropicHeaders['x-api-key'] = key
 
-  const isGoogle = lower.includes('generativelanguage.googleapis.com') || lower.includes('googleapis.com') || /\/v1beta\d*$/.test(lower)
-  const isAnthropic = lower.includes('anthropic')
-  const isOllama = lower.includes('ollama') || /:11434(?:\/|$)/.test(base)
-
+  const explicit = providerType
+  const isGoogle =
+    explicit === 'google' ||
+    (!explicit && (lower.includes('generativelanguage.googleapis.com') || lower.includes('googleapis.com') || /\/v1beta\d*$/.test(lower)))
+  const isAnthropic = explicit === 'anthropic' || (!explicit && lower.includes('anthropic'))
+  const isOllama = explicit === 'ollama' || (!explicit && (lower.includes('ollama') || /:11434(?:\/|$)/.test(base)))
+  const isOpenAi = explicit === 'openai-compat'
   const googleQuery = key ? `?key=${encodeURIComponent(key)}` : ''
   const googleEndpoint = `${openAiBase(base)}/models${googleQuery}`
 
@@ -230,6 +241,10 @@ export function modelEndpointCandidates(apiBase: string, apiKey?: string): Model
   } else if (isOllama) {
     if (origin) push(`${origin}/api/tags`, 'ollama')
     push(`${openAiBase(base)}/models`, 'openai', bearer)
+  } else if (isOpenAi) {
+    push(`${openAiBase(base)}/models`, 'openai', bearer)
+    if (base !== openAiBase(base)) push(`${base}/models`, 'openai', bearer)
+    if (origin) push(`${origin}/api/tags`, 'ollama')
   } else {
     push(`${openAiBase(base)}/models`, 'openai', bearer)
     if (base !== openAiBase(base)) push(`${base}/models`, 'openai', bearer)
@@ -330,7 +345,7 @@ export async function discoverHarnessModels(input: HarnessModelDiscoveryInput): 
       ? Math.min(input.timeoutMs, 60_000)
       : DEFAULT_TIMEOUT_MS
 
-  const candidates = modelEndpointCandidates(apiBase, input.apiKey).slice(0, MAX_ATTEMPTS)
+  const candidates = modelEndpointCandidates(apiBase, input.apiKey, input.providerType).slice(0, MAX_ATTEMPTS)
   let unauthorized = false
   let nonJson = false
   let timedOut = false
@@ -360,4 +375,157 @@ export async function discoverHarnessModels(input: HarnessModelDiscoveryInput): 
   else error = '接口没有返回可识别的模型列表'
 
   return { ok: false, models: [], attempts, error }
+}
+
+/* ----------------------------- 已知模型表 ------------------------------ */
+
+/**
+ * 内置的已知模型能力表（不联网兜底）。
+ *
+ * 模型来自公开模型库 / 接口拉取时，用这里的上游真实值补全 contextWindow / maxTokens /
+ * supportsImages / reasoningEffort；表里没有的模型用内置兜底（1M / 384k）。
+ * 匹配规则：按 id 归一化（小写、去 `models/` 前缀）后优先精确命中，其次前缀命中。
+ */
+export interface KnownHarnessModelInfo {
+  name?: string
+  reasoningEffort?: HarnessReasoningEffort
+  contextWindow?: number
+  maxTokens?: number
+  supportsImages?: boolean
+}
+
+export const KNOWN_HARNESS_MODELS: Record<string, KnownHarnessModelInfo> = {
+  'gpt-5': { name: 'GPT-5', reasoningEffort: 'high', contextWindow: 400_000, maxTokens: 128_000, supportsImages: true },
+  'gpt-5-mini': { name: 'GPT-5 mini', reasoningEffort: 'medium', contextWindow: 400_000, maxTokens: 128_000, supportsImages: true },
+  'gpt-5-nano': { name: 'GPT-5 nano', reasoningEffort: 'low', contextWindow: 400_000, maxTokens: 128_000, supportsImages: true },
+  'gpt-4.1': { name: 'GPT-4.1', reasoningEffort: 'medium', contextWindow: 1_047_576, maxTokens: 32_768, supportsImages: true },
+  'gpt-4.1-mini': { name: 'GPT-4.1 mini', reasoningEffort: 'low', contextWindow: 1_047_576, maxTokens: 32_768, supportsImages: true },
+  'gpt-4o': { name: 'GPT-4o', reasoningEffort: 'medium', contextWindow: 128_000, maxTokens: 16_384, supportsImages: true },
+  o3: { name: 'o3', reasoningEffort: 'high', contextWindow: 200_000, maxTokens: 100_000, supportsImages: true },
+  'o4-mini': { name: 'o4-mini', reasoningEffort: 'medium', contextWindow: 200_000, maxTokens: 100_000, supportsImages: true },
+  'claude-sonnet-4-5': { name: 'Claude Sonnet 4.5', reasoningEffort: 'high', contextWindow: 200_000, maxTokens: 64_000, supportsImages: true },
+  'claude-opus-4-1': { name: 'Claude Opus 4.1', reasoningEffort: 'xhigh', contextWindow: 200_000, maxTokens: 32_000, supportsImages: true },
+  'claude-haiku-4-5': { name: 'Claude Haiku 4.5', reasoningEffort: 'low', contextWindow: 200_000, maxTokens: 64_000, supportsImages: true },
+  'claude-sonnet-4-20250514': { name: 'Claude Sonnet 4', reasoningEffort: 'high', contextWindow: 200_000, maxTokens: 64_000, supportsImages: true },
+  'gemini-2.5-pro': { name: 'Gemini 2.5 Pro', reasoningEffort: 'high', contextWindow: 1_048_576, maxTokens: 65_536, supportsImages: true },
+  'gemini-2.5-flash': { name: 'Gemini 2.5 Flash', reasoningEffort: 'low', contextWindow: 1_048_576, maxTokens: 65_536, supportsImages: true },
+  'deepseek-chat': { name: 'DeepSeek Chat', reasoningEffort: 'medium', contextWindow: 128_000, maxTokens: 8_192, supportsImages: false },
+  'deepseek-reasoner': { name: 'DeepSeek Reasoner', reasoningEffort: 'high', contextWindow: 128_000, maxTokens: 64_000, supportsImages: false },
+  'qwen3:32b': { name: 'Qwen3 32B', reasoningEffort: 'high', contextWindow: 131_072, maxTokens: 32_768, supportsImages: false },
+  'llama3.3:70b': { name: 'Llama 3.3 70B', reasoningEffort: 'medium', contextWindow: 131_072, maxTokens: 8_192, supportsImages: false }
+}
+
+/** 按模型 id 查已知模型表：精确命中优先，其次最长前缀命中 */
+export function lookupKnownHarnessModel(
+  id: string
+): { key: string; info: KnownHarnessModelInfo } | null {
+  const normalized = normalizeModelId(String(id ?? '')).toLowerCase()
+  if (!normalized) return null
+  if (KNOWN_HARNESS_MODELS[normalized]) {
+    return { key: normalized, info: KNOWN_HARNESS_MODELS[normalized] }
+  }
+  let best: { key: string; info: KnownHarnessModelInfo } | null = null
+  for (const key of Object.keys(KNOWN_HARNESS_MODELS)) {
+    if (!normalized.startsWith(key)) continue
+    const next = normalized.charAt(key.length)
+    if (next && next !== '-' && next !== '.' && next !== ':' && next !== '@') continue
+    if (!best || key.length > best.key.length) {
+      best = { key, info: KNOWN_HARNESS_MODELS[key] }
+    }
+  }
+  return best
+}
+
+/* -------------------- 获取模型：只补空缺、不覆盖手写 -------------------- */
+
+/** 合并时的模型形状（与 shared/harness 的 HarnessModelConfig 兼容的最小子集） */
+export interface MergeableHarnessModel {
+  id: string
+  name?: string
+  reasoningEffort?: HarnessReasoningEffort
+  contextWindow?: number
+  maxTokens?: number
+  supportsImages?: boolean
+  source?: 'manual' | 'fetched'
+}
+
+export interface MergeHarnessModelsResult<T extends MergeableHarnessModel> {
+  models: T[]
+  stats: {
+    /** 新增（上游有、本地没有） */
+    added: number
+    /** 保留手写（上游有、本地也有，用户已填字段保留） */
+    preserved: number
+    /** 未覆盖（恒为 0：本实现从不覆盖用户已有字段） */
+    overwritten: number
+  }
+}
+
+function hasNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/**
+ * 把「获取模型」结果合并进现有模型列表：
+ * - 同 id：保留用户已填的展示名 / 推理强度 / 上下文 / 输出 / 图片开关，**只补空缺**；
+ *   来源标记为 fetched；
+ * - 新 id：按已知模型表补全（表里没有则留空走兜底 1M / 384k），追加并标来源 fetched；
+ * - 返回 `{ added, preserved, overwritten: 0 }` 统计。
+ */
+export function mergeHarnessModels<T extends MergeableHarnessModel>(
+  existing: T[],
+  fetched: DiscoveredHarnessModel[]
+): MergeHarnessModelsResult<T> {
+  const models = existing.map((model) => ({ ...model }))
+  const byId = new Map<string, T>()
+  for (const model of models) {
+    const id = normalizeModelId(model.id)
+    if (id) byId.set(id, model)
+  }
+  let added = 0
+  let preserved = 0
+
+  for (const item of fetched) {
+    const id = normalizeModelId(item.id)
+    if (!id) continue
+    const known = lookupKnownHarnessModel(id)?.info
+    const current = byId.get(id)
+    if (!current) {
+      const model = {
+        id,
+        ...(item.name ? { name: item.name } : known?.name ? { name: known.name } : {}),
+        ...(known?.reasoningEffort ? { reasoningEffort: known.reasoningEffort } : {}),
+        ...(hasNumber(known?.contextWindow) ? { contextWindow: known.contextWindow } : {}),
+        ...(hasNumber(known?.maxTokens) ? { maxTokens: known.maxTokens } : {}),
+        ...(typeof known?.supportsImages === 'boolean' ? { supportsImages: known.supportsImages } : {}),
+        source: 'fetched' as const
+      } as T
+      models.push(model)
+      byId.set(id, model)
+      added += 1
+      continue
+    }
+
+    // 同 id：只补空缺字段，用户已填的一律保留
+    if (!current.name || current.name === current.id) {
+      if (item.name) current.name = item.name
+      else if (known?.name && !current.name) current.name = known.name
+    }
+    if (!current.reasoningEffort && known?.reasoningEffort) {
+      current.reasoningEffort = known.reasoningEffort
+    }
+    if (!hasNumber(current.contextWindow) && hasNumber(known?.contextWindow)) {
+      current.contextWindow = known!.contextWindow
+    }
+    if (!hasNumber(current.maxTokens) && hasNumber(known?.maxTokens)) {
+      current.maxTokens = known!.maxTokens
+    }
+    if (typeof current.supportsImages !== 'boolean' && typeof known?.supportsImages === 'boolean') {
+      current.supportsImages = known!.supportsImages
+    }
+    current.source = 'fetched'
+    preserved += 1
+  }
+
+  return { models, stats: { added, preserved, overwritten: 0 } }
 }

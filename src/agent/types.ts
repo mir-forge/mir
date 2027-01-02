@@ -5,16 +5,17 @@
  * 具体的 ACP 协议实现放在 agent.ts，进程入口放 index.ts。
  */
 import type { AcpSessionMetrics, AcpStepMetrics, AcpTurnMetrics } from '../shared/acp'
-import { harnessModelLabel } from '../shared/harness'
+import { resolveHarnessModel } from '../shared/harness'
 import type { HarnessConfig, HarnessReasoningEffort } from '../shared/harness'
 
 export type HarnessMode = 'readonly' | 'workspace' | 'full'
 
-/** 推理强度（high / max），由模型配置决定，会话内可以覆盖 */
+/** 推理强度（low / medium / high / xhigh / max），由模型配置决定，会话内可以覆盖 */
 export type ThoughtLevel = HarnessReasoningEffort
 
 /** 会话级可变配置：可通过 ACP session/set_config_option、session/set_mode 修改 */
 export interface SessionConfigValues {
+  /** 复合键 providerId::modelId（兼容旧会话里的纯 model id，恢复时会归一） */
   model: string
   thoughtLevel: ThoughtLevel
   mode: HarnessMode
@@ -286,6 +287,6 @@ export function readNumberArg(args: Record<string, unknown>, key: string): numbe
 
 /** 会话配置 → 展示用文案（mocks / 日志） */
 export function describeSessionConfig(config: SessionConfigValues, harness: HarnessConfig): string {
-  const model = harness.models.find((item) => item.id === config.model)
-  return `${model ? harnessModelLabel(model) : config.model} · thinking:${config.thoughtLevel} · mode:${config.mode}`
+  const resolved = resolveHarnessModel(harness, config.model)
+  return `${resolved.label || config.model} · thinking:${config.thoughtLevel} · mode:${config.mode}`
 }

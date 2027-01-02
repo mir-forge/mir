@@ -207,8 +207,9 @@ export const MIRPACK_DOMAINS: MirpackDomainSpec[] = [
     storeKeys: [],
     files: [{ root: 'home', path: '.mir-harness/config.json', json: true }],
     // apiKey 属于凭据：未勾选 credentials 时整条不导出，导入缺失时保留本地
-    credentialPaths: ['apiKey', 'models[].apiKey'],
-    arrayIdKeys: { models: 'id' },
+    // v2 结构为 providers[].apiKey；保留 v1 的 apiKey / models[].apiKey 以兼容旧包
+    credentialPaths: ['apiKey', 'models[].apiKey', 'providers[].apiKey'],
+    arrayIdKeys: { models: 'id', providers: 'id' },
     defaultStrategy: 'merge-if-absent'
   },
   {
