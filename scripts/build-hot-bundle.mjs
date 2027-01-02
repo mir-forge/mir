@@ -12,6 +12,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as zlib from 'node:zlib'
+import { pathToFileURL } from 'node:url'
 import { isVendorAsset, writeBuildMeta } from './write-build-meta.mjs'
 
 // --- Pure Node USTAR Tar (kept byte-identical with src/main/hotTar.ts) ---
@@ -422,7 +423,9 @@ export function buildHotBundle(options) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 不能写成 `import.meta.url === \`file://${process.argv[1]}\``：Windows 上 argv[1] 是 `C:\…\build-hot-bundle.mjs`，
+// 拼出来的 `file://C:\…` 永远不等于 import.meta.url（`file:///C:/…`），CLI 入口会被静默跳过。
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const opts = parseArgs(process.argv.slice(2))
   const res = buildHotBundle(opts)
   console.log(`[hot-bundle] version=${res.manifest.version} channel=${res.manifest.channel}`)

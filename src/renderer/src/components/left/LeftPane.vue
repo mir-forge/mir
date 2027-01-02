@@ -709,7 +709,7 @@ async function onVersionPillClick(): Promise<void> {
   updaterStatus.value = 'checking'
   try {
     await window.electronAPI.checkForUpdates()
-    // Fallback for dev / non-macOS / non-packaged environments where main process
+    // Fallback for dev / non-updater-platform (linux) / non-packaged environments where main process
     // may return early without emitting an updater event.
     if (updaterStatus.value === 'checking') {
       const info = await window.electronAPI.getUpdaterInfo().catch(() => null)

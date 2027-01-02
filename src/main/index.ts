@@ -849,7 +849,9 @@ app.on('before-quit', (event) => {
   shutdownRemoteProjects()
   shutdownAcp()
   if (isApplyingUpdate) return
-  if (process.platform !== 'darwin') return
+  // macOS（.app 替换脚本）与 Windows（NSIS 静默安装 / portable 替换脚本）都在退出时自动应用待安装更新；
+  // 其它平台更新器本身早退，不会有 pending update。
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return
   if (!hasPendingUpdate()) return
   event.preventDefault()
   isApplyingUpdate = true

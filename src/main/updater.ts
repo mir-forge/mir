@@ -32,11 +32,19 @@ import {
   writeJsonAtomic
 } from './hotUpdateUtils'
 import {
+  buildWindowsNsisApplyScript,
+  buildWindowsPortableSwapScript,
   decideUpdateAvailability,
+  getWindowsPortableExecutablePath,
+  isUpdaterPlatformSupported,
+  isValidWindowsExecutable,
+  isWindowsPortable,
   parseLatestTagFromAtomXml,
   parseReleasesFromAtomXml,
   pickNewestZipAssetFromHtml,
   resolveLatestRelease,
+  resolveWindowsFullUpdateTarget,
+  type AssetKind,
   type AtomReleaseEntry,
   type LatestRelease,
   type ReleaseChannel,
@@ -147,7 +155,7 @@ let getMainWindow: () => BrowserWindow | null = () => null
 let downloadedAppPath: string | null = null
 let downloadedVersion: string | null = null
 let pendingHotUpdate: PendingHotUpdate | null = null
-let pendingFullMode: 'full-blockmap' | 'full-zip' | null = null
+let pendingFullMode: 'full-blockmap' | 'full-zip' | 'full-nsis' | 'full-portable' | null = null
 let pendingFullDownloadBytes = 0
 let busy = false
 let activeManual = false
@@ -498,14 +506,19 @@ async function fetchLatestTagFromAtom(channel: ReleaseChannel): Promise<string> 
 }
 
 // Fetch the release page's asset list (GitHub's lazy-load endpoint) and pick
-// the newest mac zip asset for the given architecture. Distinguishes found / missing / failed.
-async function fetchZipAssetName(tag: string, arch: string): Promise<ZipAssetLookupResult> {
+// the newest asset for the given architecture + platform/asset kind
+// (mac zip / Windows NSIS setup exe / Windows portable exe).
+async function fetchZipAssetName(
+  tag: string,
+  arch: string,
+  assetKind: AssetKind = 'mac-zip'
+): Promise<ZipAssetLookupResult> {
   try {
     const html = await fetchRepoText(
       'releases/expanded_assets/' + encodeURIComponent(tag),
       'release assets HTTP'
     )
-    const best = pickNewestZipAssetFromHtml(html, arch)
+    const best = pickNewestZipAssetFromHtml(html, arch, assetKind)
     if (!best) {
       return { status: 'missing' }
     }
@@ -521,8 +534,10 @@ async function fetchLatestRelease(localVersion: string): Promise<LatestRelease> 
   return resolveLatestRelease({
     localVersion,
     arch: process.arch,
+    platform: process.platform,
+    portable: isWindowsPortable(),
     fetchLatestTag: fetchLatestTagFromAtom,
-    fetchZipAsset: (tag, arch) => fetchZipAssetName(tag, arch),
+    fetchZipAsset: (tag, arch, assetKind) => fetchZipAssetName(tag, arch, assetKind),
     log: logToFile
   })
 }
@@ -1845,6 +1860,73 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
   }
 }
 
+/**
+ * Windows 全量更新准备：下载匹配当前运行形态的 exe（NSIS Setup / portable），
+ * 校验 PE 头后挂到 downloadedAppPath，apply 阶段由外部 detached .cmd 脚本完成安装/替换。
+ */
+async function prepareWindowsFullUpdate(latest: LatestRelease, remoteVersion: string): Promise<void> {
+  const portable = isWindowsPortable()
+  const target = resolveWindowsFullUpdateTarget({
+    portable,
+    portableExePath: getWindowsPortableExecutablePath(),
+    installedExePath: app.getPath('exe')
+  })
+  if (!target) {
+    const msg = portable
+      ? '无法定位 portable 可执行文件位置（缺少 PORTABLE_EXECUTABLE_FILE）。'
+      : '无法定位 MIR 安装位置。'
+    logToFile(`checkForUpdate error (win full update blocked): ${msg}`)
+    emit({ status: 'error', message: msg, manual: activeManual })
+    return
+  }
+
+  const assetName = latest.assetName
+  const tag = latest.tag
+  const assetUrl = `https://github.com/${REPO}/releases/download/${tag}/${assetName}`
+  emit({ status: 'available', version: remoteVersion, manual: activeManual })
+
+  const tmpDir = path.join(os.tmpdir(), `mir-update-${remoteVersion}`)
+  safeRemoveDir(tmpDir)
+  await fsp.mkdir(tmpDir, { recursive: true })
+  const artifactPath = path.join(tmpDir, assetName)
+
+  logToFile(`[win] downloading full update asset ${assetName} (target=${target.exePath})`)
+  emit({ status: 'downloading', version: remoteVersion, message: '连接下载服务器…', manual: activeManual })
+  await downloadFile(assetUrl, artifactPath, (p) => {
+    emit({ status: 'downloading', version: remoteVersion, progress: p, manual: activeManual })
+  })
+
+  const size = fs.existsSync(artifactPath) ? fs.statSync(artifactPath).size : 0
+  const prefix = Buffer.alloc(2)
+  try {
+    const fd = fs.openSync(artifactPath, 'r')
+    try {
+      fs.readSync(fd, prefix, 0, 2, 0)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    /* size / header check below will reject */
+  }
+  if (!isValidWindowsExecutable(prefix, size)) {
+    throw new Error(`downloaded ${assetName} is not a valid Windows executable (${size} bytes)`)
+  }
+
+  downloadedAppPath = artifactPath
+  downloadedVersion = remoteVersion
+  pendingHotUpdate = null
+  pendingFullMode = target.mode === 'win-portable' ? 'full-portable' : 'full-nsis'
+  pendingFullDownloadBytes = size
+  logToFile(`[win] full update ready mode=${pendingFullMode} bytes=${size}`)
+  emit({
+    status: 'ready',
+    version: remoteVersion,
+    mode: pendingFullMode,
+    downloadBytes: size,
+    manual: activeManual
+  })
+}
+
 async function checkForUpdate(manual: boolean): Promise<void> {
   if (busy) {
     // A check is already in flight. If this is a manual request, upgrade
@@ -1864,7 +1946,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
     if (decision.kind === 'not-available') {
       if (decision.reason === 'pending-upload') {
         logToFile(
-          `release ${latest.tag} has no mac zip asset yet (CI uploading), treating as not-available`
+          `release ${latest.tag} has no matching release asset yet (CI uploading), treating as not-available`
         )
       } else {
         logToFile(
@@ -1914,6 +1996,12 @@ async function checkForUpdate(manual: boolean): Promise<void> {
     // 若无 manifest 或 runtimeHash 不匹配则自动无缝降级到全量包更新。
     const hotOk = await tryHotUpdate(latest.tag, remoteVersion)
     if (hotOk) return
+
+    // Windows：全量更新下载 NSIS 安装包或 portable exe，不涉及 .app 替换 / delta blockmap
+    if (process.platform === 'win32') {
+      await prepareWindowsFullUpdate(latest, remoteVersion)
+      return
+    }
 
     // 仅在必须执行全量 .app 替换时，再校验 App Translocation、安装位置与目录写权限
     if (isTranslocated()) {
@@ -2103,7 +2191,7 @@ function startTimers(): void {
 
 export function setAutoUpdate(enabled: boolean): void {
   autoUpdateEnabled = enabled
-  if (process.platform !== 'darwin') return
+  if (!isUpdaterPlatformSupported()) return
   if (!app.isPackaged) return
   if (enabled) {
     startTimers()
@@ -2118,14 +2206,14 @@ export function isAutoUpdateEnabled(): boolean {
 
 export function initUpdater(getWin: () => BrowserWindow | null): void {
   getMainWindow = getWin
-  if (process.platform !== 'darwin') return
+  if (!isUpdaterPlatformSupported()) return
   if (!app.isPackaged) return
   autoUpdateEnabled = readAutoUpdateSetting()
   if (autoUpdateEnabled) startTimers()
 }
 
 export async function checkForUpdateNow(manual = false): Promise<void> {
-  if (process.platform !== 'darwin') return
+  if (!isUpdaterPlatformSupported()) return
   await checkForUpdate(manual)
 }
 
@@ -2226,6 +2314,60 @@ function spawnSwapScript(installedPath: string, newAppPath: string, relaunch: bo
   })
 }
 
+/**
+ * Windows 全量更新：把 detached 批处理写到下载物同目录并用 cmd.exe /d /c 启动，
+ * 参数全部走环境变量（避免路径空格 / 引号转义问题）。脚本在 MIR 退出后
+ * 轮询旧 PID 消失 → NSIS 静默安装 或 portable `move /Y` 覆盖真实 exe。
+ */
+function spawnWindowsSwapScript(
+  mode: 'win-nsis' | 'win-portable',
+  artifactPath: string,
+  targetExe: string,
+  relaunch: boolean
+): boolean {
+  const logPath = getUpdaterLogPath()
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true })
+  } catch {
+    /* ignore */
+  }
+  const scriptPath = path.join(
+    path.dirname(artifactPath),
+    mode === 'win-nsis' ? 'mir-update-nsis.cmd' : 'mir-update-portable.cmd'
+  )
+  try {
+    fs.writeFileSync(
+      scriptPath,
+      mode === 'win-nsis' ? buildWindowsNsisApplyScript() : buildWindowsPortableSwapScript(),
+      'utf8'
+    )
+  } catch (err) {
+    logToFile(`[win] failed to write swap script: ${err instanceof Error ? err.message : String(err)}`)
+    return false
+  }
+  const child = spawn('cmd.exe', ['/d', '/c', scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      MIR_UPDATE_OLD_PID: String(process.pid),
+      MIR_UPDATE_LOG: logPath,
+      MIR_UPDATE_RELAUNCH: relaunch ? '1' : '0',
+      MIR_UPDATE_SETUP: artifactPath,
+      MIR_UPDATE_INSTALL_DIR: path.dirname(targetExe),
+      MIR_UPDATE_NEW: artifactPath,
+      MIR_UPDATE_TARGET: targetExe
+    }
+  })
+  child.unref()
+  child.on('error', (err) => {
+    logToFile(`[win] swap script spawn failed: ${err.message}`)
+  })
+  logToFile(`[win] spawned ${mode} swap script (pid=${process.pid}, artifact=${artifactPath}, target=${targetExe})`)
+  return true
+}
+
 export function hasPendingUpdate(): boolean {
   if (pendingHotUpdate && fs.existsSync(path.join(pendingHotUpdate.outRoot, 'main', 'index.js'))) {
     return true
@@ -2265,8 +2407,23 @@ export function performPendingUpdate(relaunch = false): boolean {
   if (pendingHotUpdate) {
     return activatePendingHotUpdate()
   }
-  if (process.platform !== 'darwin') return false
+  if (!isUpdaterPlatformSupported()) return false
   if (!downloadedAppPath || !fs.existsSync(downloadedAppPath)) return false
+  if (process.platform === 'win32') {
+    const portable = pendingFullMode === 'full-portable' || (pendingFullMode == null && isWindowsPortable())
+    const target = resolveWindowsFullUpdateTarget({
+      portable,
+      portableExePath: getWindowsPortableExecutablePath(),
+      installedExePath: app.getPath('exe')
+    })
+    if (!target) return false
+    if (!spawnWindowsSwapScript(portable ? 'win-portable' : 'win-nsis', downloadedAppPath, target.exePath, relaunch)) {
+      return false
+    }
+    downloadedAppPath = null
+    downloadedVersion = null
+    return true
+  }
   const installedPath = findInstalledAppPath()
   if (!installedPath) return false
   spawnSwapScript(installedPath, downloadedAppPath, relaunch)
@@ -2287,7 +2444,7 @@ export function applyUpdate(): void {
     app.quit()
     return
   }
-  if (process.platform !== 'darwin') return
+  if (!isUpdaterPlatformSupported()) return
   if (!performPendingUpdate(true)) return
   app.quit()
 }

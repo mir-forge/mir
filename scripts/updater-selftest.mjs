@@ -105,7 +105,20 @@ try {
     parseReleasesFromAtomXml,
     pickNewestZipAssetFromHtml,
     isNewer,
-    getChannel
+    getChannel,
+    ZIP_ASSET_RE,
+    WIN_NSIS_ASSET_RE,
+    WIN_PORTABLE_ASSET_RE,
+    getAssetRegex,
+    isUpdaterPlatformSupported,
+    isWindowsPortable,
+    getWindowsPortableExecutablePath,
+    resolveAssetKind,
+    resolveWindowsFullUpdateTarget,
+    isValidWindowsExecutable,
+    buildWindowsNsisApplyScript,
+    buildWindowsPortableSwapScript,
+    deriveFallbackRelease
   } = require(outFile)
 
   // --- 1. stable 通道远程 tag <= 本地版本时不请求 expanded_assets ---
@@ -842,6 +855,295 @@ try {
         protoErr
       )
     }
+  }
+
+  // --- 11. Windows 自动更新（资产识别 / portable 判定 / 平台分支 / 全量替换脚本） ---
+  {
+    // 11a 三种资产正则（stable 与 dev 前缀、dev.N 版本号都认）
+    check(
+      '11a-1 ZIP_ASSET_RE / WIN_NSIS_ASSET_RE / WIN_PORTABLE_ASSET_RE 覆盖 stable + dev 命名',
+      ZIP_ASSET_RE.test('MIR-0.3.183-arm64-mac.zip') &&
+        ZIP_ASSET_RE.test('MIR-Dev-0.3.183-dev.0-arm64-mac.zip') &&
+        WIN_NSIS_ASSET_RE.test('MIR-Setup-0.3.183-win-x64.exe') &&
+        WIN_NSIS_ASSET_RE.test('MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe') &&
+        WIN_PORTABLE_ASSET_RE.test('MIR-0.3.183-win-x64-portable.exe') &&
+        WIN_PORTABLE_ASSET_RE.test('MIR-Dev-0.3.183-dev.0-win-x64-portable.exe') &&
+        !WIN_NSIS_ASSET_RE.test('MIR-Dev-0.3.183-dev.0-win-x64-portable.exe') &&
+        !WIN_PORTABLE_ASSET_RE.test('MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe') &&
+        !WIN_NSIS_ASSET_RE.test('MIR-0.3.183-arm64-mac.zip'),
+      'source regex mismatch'
+    )
+    const nsisName = WIN_NSIS_ASSET_RE.exec('MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe')
+    const portableName = WIN_PORTABLE_ASSET_RE.exec('MIR-Dev-0.3.183-dev.0-win-x64-portable.exe')
+    check(
+      '11a-2 Windows 正则捕获组为 [版本, 架构]',
+      nsisName?.[1] === '0.3.183-dev.0' &&
+        nsisName?.[2] === 'x64' &&
+        portableName?.[1] === '0.3.183-dev.0' &&
+        portableName?.[2] === 'x64',
+      JSON.stringify({ nsisName: nsisName?.slice(1), portableName: portableName?.slice(1) })
+    )
+    const pkgForAsset = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    const expectNsis = String(pkgForAsset.build?.nsis?.artifactName || '')
+      .replace(/\$\{version\}/g, '0.3.183-dev.0')
+      .replace(/\$\{arch\}/g, 'x64')
+      .replace(/\$\{ext\}/g, 'exe')
+    const expectPortable = String(pkgForAsset.build?.portable?.artifactName || '')
+      .replace(/\$\{version\}/g, '0.3.183-dev.0')
+      .replace(/\$\{arch\}/g, 'x64')
+      .replace(/\$\{ext\}/g, 'exe')
+    check(
+      '11a-3 正则与 package.json 的 nsis/portable artifactName 实际展开结果一致',
+      !!expectNsis &&
+        WIN_NSIS_ASSET_RE.test(expectNsis) &&
+        !!expectPortable &&
+        WIN_PORTABLE_ASSET_RE.test(expectPortable),
+      JSON.stringify({ expectNsis, expectPortable })
+    )
+
+    // 11b 同一 Release 同时含 mac zip / NSIS / portable 时按平台+形态选择正确资产
+    const mixedHtml = `
+      <a href="/mir-forge/mir/releases/download/dev-0.3.183/MIR-Dev-0.3.183-dev.0-arm64-mac.zip">mac</a>
+      <a href="/mir-forge/mir/releases/download/dev-0.3.183/MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe">nsis</a>
+      <a href="/mir-forge/mir/releases/download/dev-0.3.183/MIR-Dev-0.3.183-dev.0-win-x64-portable.exe">portable</a>
+    `
+    check(
+      '11b-1 混合资产页面按 assetKind 精确选出 mac-zip / win-nsis / win-portable',
+      pickNewestZipAssetFromHtml(mixedHtml, 'arm64', 'mac-zip') === 'MIR-Dev-0.3.183-dev.0-arm64-mac.zip' &&
+        pickNewestZipAssetFromHtml(mixedHtml, 'x64', 'win-nsis') === 'MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe' &&
+        pickNewestZipAssetFromHtml(mixedHtml, 'x64', 'win-portable') ===
+          'MIR-Dev-0.3.183-dev.0-win-x64-portable.exe',
+      JSON.stringify({
+        mac: pickNewestZipAssetFromHtml(mixedHtml, 'arm64', 'mac-zip'),
+        nsis: pickNewestZipAssetFromHtml(mixedHtml, 'x64', 'win-nsis'),
+        portable: pickNewestZipAssetFromHtml(mixedHtml, 'x64', 'win-portable')
+      })
+    )
+    check(
+      '11b-2 只有 mac zip 时 Windows 两种形态都返回 null（不误拿 mac 包）',
+      pickNewestZipAssetFromHtml(mixedHtml, 'x64', 'win-nsis') !== null &&
+        pickNewestZipAssetFromHtml(
+          '<a href="/mir-forge/mir/releases/download/v0.3.183/MIR-0.3.183-arm64-mac.zip">mac</a>',
+          'x64',
+          'win-nsis'
+        ) === null &&
+        pickNewestZipAssetFromHtml(
+          '<a href="/mir-forge/mir/releases/download/v0.3.183/MIR-0.3.183-arm64-mac.zip">mac</a>',
+          'x64',
+          'win-portable'
+        ) === null
+    )
+    check(
+      '11b-3 getAssetRegex / resolveAssetKind 平台选择（darwin→mac-zip，win32→nsis/portable）',
+      getAssetRegex('mac-zip') === ZIP_ASSET_RE &&
+        getAssetRegex('win-nsis') === WIN_NSIS_ASSET_RE &&
+        getAssetRegex('win-portable') === WIN_PORTABLE_ASSET_RE &&
+        resolveAssetKind('darwin', false) === 'mac-zip' &&
+        resolveAssetKind('darwin', true) === 'mac-zip' &&
+        resolveAssetKind('win32', false) === 'win-nsis' &&
+        resolveAssetKind('win32', true) === 'win-portable' &&
+        resolveAssetKind('linux', false) === 'mac-zip'
+    )
+    check(
+      '11b-4 deriveFallbackRelease 按 assetKind 生成 NSIS / portable / mac 资产名（stable + dev）',
+      deriveFallbackRelease('v0.3.184', 'stable', 'x64', 'win-nsis').assetName ===
+        'MIR-Setup-0.3.184-win-x64.exe' &&
+        deriveFallbackRelease('v0.3.184', 'stable', 'x64', 'win-portable').assetName ===
+          'MIR-0.3.184-win-x64-portable.exe' &&
+        deriveFallbackRelease('dev-0.3.184', 'dev', 'x64', 'win-nsis').assetName ===
+          'MIR-Dev-Setup-0.3.184-dev.0-win-x64.exe' &&
+        deriveFallbackRelease('dev-0.3.184', 'dev', 'x64', 'win-portable').assetName ===
+          'MIR-Dev-0.3.184-dev.0-win-x64-portable.exe' &&
+        deriveFallbackRelease('v0.3.184', 'stable', 'arm64').assetName === 'MIR-0.3.184-arm64-mac.zip',
+      JSON.stringify([
+        deriveFallbackRelease('v0.3.184', 'stable', 'x64', 'win-nsis').assetName,
+        deriveFallbackRelease('dev-0.3.184', 'dev', 'x64', 'win-portable').assetName
+      ])
+    )
+
+    // 11c resolveLatestRelease 透传 platform/portable，Windows 可拿到 exe 版本
+    {
+      let receivedKind = ''
+      const latestWin = await resolveLatestRelease({
+        localVersion: '0.3.182-dev.0',
+        arch: 'x64',
+        platform: 'win32',
+        portable: false,
+        fetchLatestTag: async () => 'dev-0.3.183',
+        fetchZipAsset: async (_tag, _arch, assetKind) => {
+          receivedKind = assetKind
+          const best = pickNewestZipAssetFromHtml(mixedHtml, 'x64', assetKind)
+          return best ? { status: 'found', assetName: best } : { status: 'missing' }
+        }
+      })
+      const decisionWin = decideUpdateAvailability(latestWin, '0.3.182-dev.0')
+      check(
+        '11c-1 Windows NSIS 形态：resolveLatestRelease 传 assetKind=win-nsis 并解析出 exe 版本',
+        receivedKind === 'win-nsis' &&
+          latestWin.version === '0.3.183-dev.0' &&
+          latestWin.assetName === 'MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe' &&
+          decisionWin.kind === 'update-available',
+        JSON.stringify({ receivedKind, latestWin, decisionWin })
+      )
+
+      let portableKind = ''
+      const latestPortable = await resolveLatestRelease({
+        localVersion: '0.3.182-dev.0',
+        arch: 'x64',
+        platform: 'win32',
+        portable: true,
+        fetchLatestTag: async () => 'dev-0.3.183',
+        fetchZipAsset: async (_tag, _arch, assetKind) => {
+          portableKind = assetKind
+          const best = pickNewestZipAssetFromHtml(mixedHtml, 'x64', assetKind)
+          return best ? { status: 'found', assetName: best } : { status: 'missing' }
+        }
+      })
+      check(
+        '11c-2 Windows portable 形态：assetKind=win-portable 拿到 portable exe',
+        portableKind === 'win-portable' &&
+          latestPortable.assetName === 'MIR-Dev-0.3.183-dev.0-win-x64-portable.exe',
+        JSON.stringify({ portableKind, latestPortable })
+      )
+
+      let macKind = ''
+      const latestMac = await resolveLatestRelease({
+        localVersion: '0.3.182',
+        arch: 'arm64',
+        fetchLatestTag: async () => 'v0.3.183',
+        fetchZipAsset: async (_tag, _arch, assetKind) => {
+          macKind = assetKind
+          const best = pickNewestZipAssetFromHtml(mixedHtml, 'arm64', assetKind)
+          return best ? { status: 'found', assetName: best } : { status: 'missing' }
+        }
+      })
+      check(
+        '11c-3 macOS（缺省 platform）仍走 mac-zip，零回归',
+        macKind === 'mac-zip' && latestMac.assetName === 'MIR-Dev-0.3.183-dev.0-arm64-mac.zip',
+        JSON.stringify({ macKind, latestMac })
+      )
+    }
+
+    // 11d portable 形态判定（真实路径在 PORTABLE_EXECUTABLE_FILE，NSIS 安装版没有该变量）
+    check(
+      '11d-1 isWindowsPortable / getWindowsPortableExecutablePath 读 PORTABLE_EXECUTABLE_FILE',
+      isWindowsPortable({ PORTABLE_EXECUTABLE_FILE: 'C:\\Tools\\MIR-Dev-0.3.183-win-x64-portable.exe' }) === true &&
+        isWindowsPortable({}) === false &&
+        isWindowsPortable({ PORTABLE_EXECUTABLE_FILE: '   ' }) === false &&
+        getWindowsPortableExecutablePath({
+          PORTABLE_EXECUTABLE_FILE: 'C:\\Tools\\MIR-Dev.exe'
+        }) === 'C:\\Tools\\MIR-Dev.exe' &&
+        getWindowsPortableExecutablePath({}) === null
+    )
+    check(
+      '11d-2 resolveWindowsFullUpdateTarget：portable 用 PORTABLE_EXECUTABLE_FILE，NSIS 用 app.getPath(exe)',
+      JSON.stringify(
+        resolveWindowsFullUpdateTarget({
+          portable: true,
+          portableExePath: 'D:\\portable\\MIR-Dev.exe',
+          installedExePath: 'C:\\Users\\x\\AppData\\Local\\Temp\\mir-tmp\\MIR Dev.exe'
+        })
+      ) === JSON.stringify({ mode: 'win-portable', exePath: 'D:\\portable\\MIR-Dev.exe' }) &&
+        JSON.stringify(
+          resolveWindowsFullUpdateTarget({
+            portable: false,
+            portableExePath: null,
+            installedExePath: 'C:\\Users\\x\\AppData\\Local\\Programs\\mir-dev\\MIR Dev.exe'
+          })
+        ) ===
+          JSON.stringify({
+            mode: 'win-nsis',
+            exePath: 'C:\\Users\\x\\AppData\\Local\\Programs\\mir-dev\\MIR Dev.exe'
+          }) &&
+        resolveWindowsFullUpdateTarget({ portable: true, portableExePath: null, installedExePath: 'x' }) === null &&
+        resolveWindowsFullUpdateTarget({ portable: false, portableExePath: null, installedExePath: '' }) === null
+    )
+    check(
+      '11d-3 isValidWindowsExecutable 要求 ≥1KB 且 PE 头 MZ',
+      isValidWindowsExecutable(Uint8Array.from([0x4d, 0x5a]), 4096) === true &&
+        isValidWindowsExecutable(Uint8Array.from([0x3c, 0x68]), 4096) === false &&
+        isValidWindowsExecutable(Uint8Array.from([0x4d, 0x5a]), 100) === false &&
+        isValidWindowsExecutable(Uint8Array.from([0x4d]), 4096) === false
+    )
+
+    // 11e 平台分支：早退只对非 darwin/win32 生效（linux 保持早退），win32 放开
+    check(
+      '11e-1 isUpdaterPlatformSupported：darwin/win32 为 true，linux 为 false',
+      isUpdaterPlatformSupported('darwin') === true &&
+        isUpdaterPlatformSupported('win32') === true &&
+        isUpdaterPlatformSupported('linux') === false
+    )
+    const updaterSrcWin = readFileSync(join(root, 'src/main/updater.ts'), 'utf8')
+    check(
+      '11e-2 updater.ts 五处入口早退已改为 isUpdaterPlatformSupported()，无残留 process.platform !== darwin',
+      !updaterSrcWin.includes("process.platform !== 'darwin'") &&
+        (updaterSrcWin.match(/if \(!isUpdaterPlatformSupported\(\)\) return/g) || []).length === 5,
+      JSON.stringify({
+        leftover: updaterSrcWin.includes("process.platform !== 'darwin'"),
+        guards: (updaterSrcWin.match(/if \(!isUpdaterPlatformSupported\(\)\) return/g) || []).length
+      })
+    )
+    check(
+      '11e-3 checkForUpdate 在 win32 走 prepareWindowsFullUpdate（热更分支之后、.app 校验之前）',
+      (() => {
+        const idxHot = updaterSrcWin.indexOf('const hotOk = await tryHotUpdate(')
+        const idxWin = updaterSrcWin.indexOf("if (process.platform === 'win32') {")
+        const idxTrans = updaterSrcWin.indexOf('if (isTranslocated()) {')
+        return idxHot > 0 && idxWin > idxHot && idxTrans > idxWin &&
+          updaterSrcWin.includes('await prepareWindowsFullUpdate(latest, remoteVersion)')
+      })()
+    )
+    const indexSrcWin = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
+    check(
+      '11e-4 before-quit 在 darwin/win32 都自动应用待安装更新（其它平台仍早退）',
+      indexSrcWin.includes("if (process.platform !== 'darwin' && process.platform !== 'win32') return")
+    )
+
+    // 11f NSIS / portable 外部替换脚本内容（静默参数依据 electron-builder 模板）
+    const nsisScript = buildWindowsNsisApplyScript()
+    const portableScript = buildWindowsPortableSwapScript()
+    check(
+      '11f-1 NSIS 脚本：等旧 PID → 静默安装 /S --updated --force-run /D=<安装目录>（/D= 为最后一参且不带引号）',
+      nsisScript.includes('tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%"') &&
+        nsisScript.includes('"%MIR_UPDATE_SETUP%" /S --updated %FORCE% /D=%MIR_UPDATE_INSTALL_DIR%') &&
+        nsisScript.includes('set "FORCE=--force-run"') &&
+        /\/D=%MIR_UPDATE_INSTALL_DIR%\s*\r?\n/.test(nsisScript),
+      nsisScript.split('\r\n').slice(-4).join(' | ')
+    )
+    check(
+      '11f-2 portable 脚本：等旧 PID → move /Y 覆盖（失败重试）→ 可选 start 重启',
+      portableScript.includes('tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%"') &&
+        portableScript.includes('move /Y "%MIR_UPDATE_NEW%" "%MIR_UPDATE_TARGET%"') &&
+        portableScript.includes('if %TRY% GEQ 60 goto failed') &&
+        portableScript.includes('start "" "%MIR_UPDATE_TARGET%"'),
+      portableScript.split('\r\n').slice(-6).join(' | ')
+    )
+    check(
+      '11f-3 两个脚本都带日志开关（缺 MIR_UPDATE_LOG 直接退出）与旧 PID 等待上限',
+      nsisScript.includes('if "%MIR_UPDATE_LOG%"=="" exit /b 1') &&
+        portableScript.includes('if "%MIR_UPDATE_LOG%"=="" exit /b 1') &&
+        nsisScript.includes('if %WAIT% GEQ 120 goto oldgone') &&
+        portableScript.includes('if %WAIT% GEQ 120 goto oldgone')
+    )
+    check(
+      '11f-4 updater.ts 用 cmd.exe /d /c 启动 detached 脚本，参数全走环境变量（避免引号转义）',
+      updaterSrcWin.includes("spawn('cmd.exe', ['/d', '/c', scriptPath]") &&
+        updaterSrcWin.includes('MIR_UPDATE_OLD_PID: String(process.pid)') &&
+        updaterSrcWin.includes('MIR_UPDATE_RELAUNCH: relaunch ?') &&
+        updaterSrcWin.includes('windowsHide: true')
+    )
+    check(
+      '11g build-hot-bundle.mjs 的 CLI 入口判据已改为 pathToFileURL（Windows 不再恒 false）',
+      readFileSync(join(root, 'scripts/build-hot-bundle.mjs'), 'utf8').includes(
+        'import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href'
+      ) &&
+        !readFileSync(join(root, 'scripts/build-hot-bundle.mjs'), 'utf8').includes('`file://${process.argv[1]}`')
+    )
+    check(
+      '11h UpdaterMode 增加 full-nsis / full-portable（UI 仍可识别）',
+      readFileSync(join(root, 'src/shared/hotUpdate.ts'), 'utf8').includes("'full-nsis'") &&
+        readFileSync(join(root, 'src/shared/hotUpdate.ts'), 'utf8').includes("'full-portable'")
+    )
   }
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`)

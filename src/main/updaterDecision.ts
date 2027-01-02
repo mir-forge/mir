@@ -17,6 +17,77 @@ export interface ParsedVersion {
 // electron-builder mac zip naming: MIR-{version}-arm64-mac.zip
 // (MIR-Dev- prefix for dev builds, from productName "MIR Dev").
 export const ZIP_ASSET_RE = /^MIR(?:-Dev)?-([\d.]+(?:-dev\.\d+)?)-(arm64|x64)-mac\.zip$/
+// Windows artifacts (package.json build.nsis.artifactName / build.portable.artifactName):
+//   NSIS     : MIR-Dev-Setup-0.3.183-dev.0-win-x64.exe / MIR-Setup-0.3.183-win-x64.exe
+//   portable : MIR-Dev-0.3.183-dev.0-win-x64-portable.exe / MIR-0.3.183-win-x64-portable.exe
+export const WIN_NSIS_ASSET_RE = /^MIR(?:-Dev)?-Setup-([\d.]+(?:-dev\.\d+)?)-win-(x64)\.exe$/
+export const WIN_PORTABLE_ASSET_RE = /^MIR(?:-Dev)?-([\d.]+(?:-dev\.\d+)?)-win-(x64)-portable\.exe$/
+
+export type AssetKind = 'mac-zip' | 'win-nsis' | 'win-portable'
+
+export function getAssetRegex(kind: AssetKind): RegExp {
+  if (kind === 'win-nsis') return WIN_NSIS_ASSET_RE
+  if (kind === 'win-portable') return WIN_PORTABLE_ASSET_RE
+  return ZIP_ASSET_RE
+}
+
+/** 更新器放开入口的平台：macOS（既有全量 zip 替换）与 Windows（NSIS / portable）。
+ *  其它平台（linux 等）保持早退。 */
+export function isUpdaterPlatformSupported(platform: string = process.platform): boolean {
+  return platform === 'darwin' || platform === 'win32'
+}
+
+/** Windows portable 运行形态判定。
+ *  electron-builder portable 是自解压到 %TEMP% 运行，process.execPath / app.getPath('exe')
+ * 指向临时目录；真实 exe 路径只在 PORTABLE_EXECUTABLE_FILE 里暴露（NSIS 安装版没有该变量）。 */
+export function isWindowsPortable(env: Record<string, string | undefined> = process.env): boolean {
+  const file = env.PORTABLE_EXECUTABLE_FILE
+  return typeof file === 'string' && file.trim().length > 0
+}
+
+export function getWindowsPortableExecutablePath(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const file = env.PORTABLE_EXECUTABLE_FILE
+  if (typeof file !== 'string') return null
+  const trimmed = file.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+/** 按运行平台 + 运行形态选择 Release 资产匹配集（NSIS 安装版拿 Setup exe，portable 拿 portable exe）。 */
+export function resolveAssetKind(platform: string, portable: boolean): AssetKind {
+  if (platform === 'win32') return portable ? 'win-portable' : 'win-nsis'
+  return 'mac-zip'
+}
+
+/** Windows 全量更新的目标形态：NSIS 安装版（传 /D= 安装目录）或 portable 免安装版（替换真实 exe）。 */
+export interface WindowsFullUpdateTarget {
+  mode: 'win-nsis' | 'win-portable'
+  /** 当前运行的真实 exe 路径（portable 取 PORTABLE_EXECUTABLE_FILE，NSIS 取 app.getPath('exe')） */
+  exePath: string
+}
+
+export function resolveWindowsFullUpdateTarget(input: {
+  portable: boolean
+  portableExePath: string | null
+  installedExePath: string
+}): WindowsFullUpdateTarget | null {
+  if (input.portable) {
+    const exe = input.portableExePath?.trim()
+    if (!exe) return null
+    return { mode: 'win-portable', exePath: exe }
+  }
+  const exe = input.installedExePath?.trim()
+  if (!exe) return null
+  return { mode: 'win-nsis', exePath: exe }
+}
+
+/** 下载完成后的 Windows exe 最低校验：≥1KB 且前两字节为 PE 头 `MZ`（拦截 GitHub 错误页 / 截断包）。 */
+export function isValidWindowsExecutable(prefix: Uint8Array, size: number): boolean {
+  if (size < 1024) return false
+  if (prefix.length < 2) return false
+  return prefix[0] === 0x4d && prefix[1] === 0x5a
+}
 
 export function parseVersion(v: string): ParsedVersion | null {
   const cleaned = v.replace(/^dev-/, '').replace(/^v/, '')
@@ -57,20 +128,18 @@ export function getChannel(version: string): ReleaseChannel {
 export function deriveFallbackRelease(
   tag: string,
   channel: ReleaseChannel,
-  arch: string
+  arch: string,
+  assetKind: AssetKind = 'mac-zip'
 ): { version: string; assetName: string } {
-  if (channel === 'dev') {
-    const base = tag.replace(/^dev-/, '')
-    return {
-      version: `${base}-dev.0`,
-      assetName: `MIR-Dev-${base}-dev.0-${arch}-mac.zip`
-    }
+  const version = channel === 'dev' ? `${tag.replace(/^dev-/, '')}-dev.0` : tag.replace(/^v/, '')
+  const prefix = channel === 'dev' ? 'MIR-Dev-' : 'MIR-'
+  if (assetKind === 'win-nsis') {
+    return { version, assetName: `${prefix}Setup-${version}-win-${arch}.exe` }
   }
-  const base = tag.replace(/^v/, '')
-  return {
-    version: base,
-    assetName: `MIR-${base}-${arch}-mac.zip`
+  if (assetKind === 'win-portable') {
+    return { version, assetName: `${prefix}${version}-win-${arch}-portable.exe` }
   }
+  return { version, assetName: `${prefix}${version}-${arch}-mac.zip` }
 }
 
 export function parseLatestTagFromAtomXml(xml: string, channel: ReleaseChannel): string | null {
@@ -94,23 +163,32 @@ export function parseLatestTagFromAtomXml(xml: string, channel: ReleaseChannel):
   return null
 }
 
-export function pickNewestZipAssetFromHtml(html: string, arch?: string): string | null {
+export function pickNewestZipAssetFromHtml(
+  html: string,
+  arch?: string,
+  assetKind: AssetKind = 'mac-zip'
+): string | null {
   // <a href="/mir-forge/mir/releases/download/dev-0.2.2/MIR-Dev-0.2.2-dev.1-arm64-mac.zip" ...>
+  // <a href="/mir-forge/mir/releases/download/dev-0.2.2/MIR-Dev-Setup-0.2.2-dev.1-win-x64.exe" ...>
   const names: string[] = []
-  const re =
-    /href="[^"]*\/releases\/download\/[^"]+\/(MIR(?:-Dev)?-[\d.]+(?:-dev\.\d+)?-(?:arm64|x64)-mac\.zip)"/g
+  const re = /href="[^"]*\/releases\/download\/[^"]+\/([^"\/?#]+)"/g
   let m: RegExpExecArray | null
   while ((m = re.exec(html)) !== null) names.push(m[1])
   if (names.length === 0) return null
 
+  const assetRe = getAssetRegex(assetKind)
   const normalizedArch = arch === 'arm64' || arch === 'x64' ? arch : undefined
   let best: string | null = null
+  let bestVersion = ''
   for (const n of names) {
-    const match = n.match(ZIP_ASSET_RE)
+    const match = n.match(assetRe)
     if (!match) continue
     const [, v, assetArch] = match
     if (normalizedArch && assetArch !== normalizedArch) continue
-    if (best === null || isNewer(v, best.match(ZIP_ASSET_RE)?.[1] ?? '')) best = n
+    if (best === null || isNewer(v, bestVersion)) {
+      best = n
+      bestVersion = v
+    }
   }
   return best
 }
@@ -172,15 +250,19 @@ export interface LatestRelease {
   tag: string
   version: string
   assetName: string
-  /** 远程 release 页面已成功拉取但暂未包含匹配的 mac zip（如 CI 刚建好 release 正在上传资产） */
+  /** 远程 release 页面已成功拉取但暂未包含匹配的当前平台资产（如 CI 刚建好 release 正在上传资产） */
   pendingUpload?: boolean
 }
 
 export interface ResolveLatestReleaseDeps {
   localVersion: string
   arch?: string
+  /** 运行平台（缺省 darwin 保持既有 mac 语义；updater.ts 显式传 process.platform） */
+  platform?: string
+  /** Windows portable 运行形态（PORTABLE_EXECUTABLE_FILE 存在） */
+  portable?: boolean
   fetchLatestTag: (channel: ReleaseChannel) => Promise<string>
-  fetchZipAsset: (tag: string, arch: string) => Promise<ZipAssetLookupResult>
+  fetchZipAsset: (tag: string, arch: string, assetKind: AssetKind) => Promise<ZipAssetLookupResult>
   log?: (msg: string) => void
 }
 
@@ -197,8 +279,9 @@ export async function resolveLatestRelease(deps: ResolveLatestReleaseDeps): Prom
   const { localVersion, fetchLatestTag, fetchZipAsset, log } = deps
   const arch = deps.arch ?? process.arch
   const localChannel = getChannel(localVersion)
+  const assetKind = resolveAssetKind(deps.platform ?? 'darwin', deps.portable === true)
   const tag = await fetchLatestTag(localChannel)
-  const fallback = deriveFallbackRelease(tag, localChannel, arch)
+  const fallback = deriveFallbackRelease(tag, localChannel, arch, assetKind)
 
   if (localChannel === 'stable' && !isNewer(fallback.version, localVersion)) {
     log?.(
@@ -209,26 +292,26 @@ export async function resolveLatestRelease(deps: ResolveLatestReleaseDeps): Prom
 
   let assetResult: ZipAssetLookupResult
   try {
-    assetResult = await fetchZipAsset(tag, arch)
+    assetResult = await fetchZipAsset(tag, arch, assetKind)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     assetResult = { status: 'failed', error: msg }
   }
 
   if (assetResult.status === 'found') {
-    const ver = assetResult.assetName.match(ZIP_ASSET_RE)?.[1]
+    const ver = assetResult.assetName.match(getAssetRegex(assetKind))?.[1]
     if (ver) {
       log?.(`latest release: tag=${tag} asset=${assetResult.assetName} version=${ver}`)
       return { tag, version: ver, assetName: assetResult.assetName }
     }
     log?.(
-      `asset name ${assetResult.assetName} did not match ZIP_ASSET_RE, falling back to tag-derived version ${fallback.version}`
+      `asset name ${assetResult.assetName} did not match ${assetKind} asset regex, falling back to tag-derived version ${fallback.version}`
     )
     return { tag, version: fallback.version, assetName: fallback.assetName }
   }
 
   if (assetResult.status === 'missing') {
-    log?.(`release ${tag} has no mac zip asset yet (CI uploading), treating as pendingUpload`)
+    log?.(`release ${tag} has no ${assetKind} asset yet (CI uploading), treating as pendingUpload`)
     return {
       tag,
       version: fallback.version,
@@ -260,4 +343,90 @@ export function decideUpdateAvailability(latest: LatestRelease, localVersion: st
     return { kind: 'not-available', reason: 'up-to-date', remoteVersion }
   }
   return { kind: 'update-available', remoteVersion }
+}
+
+/**
+ * Windows portable 全量更新：退出后由外部 detached 脚本完成替换。
+ *
+ * 参数全部通过环境变量传入（避免 cmd 引号 / 空格转义问题）：
+ *   MIR_UPDATE_OLD_PID / MIR_UPDATE_NEW / MIR_UPDATE_TARGET / MIR_UPDATE_RELAUNCH / MIR_UPDATE_LOG
+ * 流程：轮询 tasklist 等旧 PID 消失 → `move /Y` 覆盖目标 exe（杀软 / 文件锁导致失败时每秒重试，最多 60 次）
+ * → 可选 `start` 重启新 exe。
+ */
+export function buildWindowsPortableSwapScript(): string {
+  return [
+    '@echo off',
+    'setlocal EnableExtensions',
+    'if "%MIR_UPDATE_LOG%"=="" exit /b 1',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] portable start old_pid=%MIR_UPDATE_OLD_PID% new=%MIR_UPDATE_NEW% target=%MIR_UPDATE_TARGET%',
+    'set /a WAIT=0',
+    ':waitloop',
+    'tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%" /NH 2>nul | find /I "%MIR_UPDATE_OLD_PID%" >nul',
+    'if errorlevel 1 goto oldgone',
+    'set /a WAIT+=1',
+    'if %WAIT% GEQ 120 goto oldgone',
+    'ping -n 2 127.0.0.1 >nul',
+    'goto waitloop',
+    ':oldgone',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] old process gone after %WAIT%s',
+    'set /a TRY=0',
+    ':moveloop',
+    'move /Y "%MIR_UPDATE_NEW%" "%MIR_UPDATE_TARGET%" >>"%MIR_UPDATE_LOG%" 2>&1',
+    'if not errorlevel 1 goto moved',
+    'set /a TRY+=1',
+    'if %TRY% GEQ 60 goto failed',
+    'ping -n 2 127.0.0.1 >nul',
+    'goto moveloop',
+    ':moved',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] move OK try=%TRY%',
+    'if /I "%MIR_UPDATE_RELAUNCH%"=="1" start "" "%MIR_UPDATE_TARGET%"',
+    'exit /b 0',
+    ':failed',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] move failed after %TRY% tries',
+    'exit /b 1'
+  ].join('\r\n')
+}
+
+/**
+ * Windows NSIS 安装版全量更新：退出后由外部 detached 脚本静默执行下载的 Setup exe。
+ *
+ * 参数（环境变量）：
+ *   MIR_UPDATE_OLD_PID / MIR_UPDATE_SETUP / MIR_UPDATE_INSTALL_DIR / MIR_UPDATE_RELAUNCH / MIR_UPDATE_LOG
+ *
+ * 静默参数依据（electron-builder 26 的 NSIS 模板，非臆测）：
+ * - `/S`：NSIS 标准静默开关（SetSilent / ${Silent}），assisted 安装页全部跳过（installer.nsh / assistedInstaller.nsh）。
+ * - `--updated`：electron-builder NSIS 内置 flag（app-builder-lib/out/targets/nsis/NsisTarget.js 的
+ *   scriptGenerator.flags([...])），${isUpdated} 为真时跳过页面、保留快捷方式，卸载旧版时
+ *   `--updated` 确保不删除用户数据（installUtil.nsh）。
+ * - `--force-run`：assisted 安装器在静默模式下只有 ${isForceRun} 才会在安装完成后重启应用
+ *   （installSection.nsh：`${if} ${isForceRun} ${andIf} ${Silent} !insertmacro doStartApp`）。
+ * - `/D=<安装目录>`：NSIS 规定必须是最后一个参数且不能带引号（multiUser.nsh 手工解析 /D=）。
+ *   传入当前 exe 所在目录，确保自定义安装目录也被原地更新。
+ * 安装目录在 Program Files 等非用户可写目录时，安装器会通过 UAC 提权（RequestExecutionLevel user +
+ * UAC 插件）；用户拒绝 UAC 时安装器以非 0 退出，详情见设置页日志 updater.log。
+ */
+export function buildWindowsNsisApplyScript(): string {
+  return [
+    '@echo off',
+    'setlocal EnableExtensions',
+    'if "%MIR_UPDATE_LOG%"=="" exit /b 1',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] nsis start old_pid=%MIR_UPDATE_OLD_PID% setup=%MIR_UPDATE_SETUP% dir=%MIR_UPDATE_INSTALL_DIR%',
+    'set /a WAIT=0',
+    ':waitloop',
+    'tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%" /NH 2>nul | find /I "%MIR_UPDATE_OLD_PID%" >nul',
+    'if errorlevel 1 goto oldgone',
+    'set /a WAIT+=1',
+    'if %WAIT% GEQ 120 goto oldgone',
+    'ping -n 2 127.0.0.1 >nul',
+    'goto waitloop',
+    ':oldgone',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] old process gone after %WAIT%s',
+    'set "FORCE="',
+    'if /I "%MIR_UPDATE_RELAUNCH%"=="1" set "FORCE=--force-run"',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] running installer /S --updated %FORCE% /D=%MIR_UPDATE_INSTALL_DIR%',
+    '"%MIR_UPDATE_SETUP%" /S --updated %FORCE% /D=%MIR_UPDATE_INSTALL_DIR% >>"%MIR_UPDATE_LOG%" 2>&1',
+    'set "RC=%ERRORLEVEL%"',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] installer exit=%RC%',
+    'exit /b %RC%'
+  ].join('\r\n')
 }

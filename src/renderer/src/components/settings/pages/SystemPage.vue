@@ -616,7 +616,7 @@ async function checkNow() {
   try {
     await window.electronAPI.checkForUpdates()
     await refreshInfo()
-    // Fallback for non-macOS / non-packaged environments where main process returns without emitting
+    // Fallback for dev / non-updater-platform (linux) / non-packaged environments where main process returns without emitting
     if (updateFeedback.value?.status === 'checking') {
       if (updaterInfo.value?.hasPendingUpdate) {
         updateFeedback.value = {

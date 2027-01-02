@@ -99,7 +99,14 @@ export interface HotRuntimeInfo {
   bootedOk: boolean
 }
 
-export type UpdaterMode = 'hot-patch' | 'hot-core' | 'hot-full' | 'full-blockmap' | 'full-zip'
+export type UpdaterMode =
+  | 'hot-patch'
+  | 'hot-core'
+  | 'hot-full'
+  | 'full-blockmap'
+  | 'full-zip'
+  | 'full-nsis'
+  | 'full-portable'
 
 export interface HotRuntimeGlobal {
   activeOutRoot: string
