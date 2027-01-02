@@ -1,6 +1,6 @@
 {
   "name": "mir",
-  "version": "0.3.181",
+  "version": "0.3.182-dev.0",
   "description": "Multi-pane IDE for AI agent management",
   "main": "out/main/bootstrap.js",
   "scripts": {
@@ -152,8 +152,9 @@
     "ws": "^8.23.1"
   },
   "build": {
-    "appId": "com.mir.ide",
-    "productName": "MIR",
+    "appId": "com.mir.ide.dev",
+    "productName": "MIR Dev",
+    "artifactName": "MIR-Dev-${version}-${arch}-mac.${ext}",
     "protocols": [
       {
         "name": "MIR Browser",
@@ -190,7 +191,7 @@
       ],
       "category": "public.app-category.developer-tools",
       "hardenedRuntime": false,
-      "icon": "build/icon.icns"
+      "icon": "build/icon-dev.icns"
     },
     "win": {
       "target": [
@@ -207,7 +208,7 @@
           ]
         }
       ],
-      "icon": "build/icon.png",
+      "icon": "build/icon-dev.png",
       "extraResources": [
         {
           "from": "resources/mingit",
@@ -216,16 +217,16 @@
       ]
     },
     "nsis": {
-      "artifactName": "MIR-Setup-${version}-win-${arch}.${ext}",
+      "artifactName": "MIR-Dev-Setup-${version}-win-${arch}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "MIR"
+      "shortcutName": "MIR Dev"
     },
     "portable": {
-      "artifactName": "MIR-${version}-win-${arch}-portable.${ext}"
+      "artifactName": "MIR-Dev-${version}-win-${arch}-portable.${ext}"
     },
     "linux": {
       "target": [
@@ -252,7 +253,7 @@
         }
       ],
       "category": "Development",
-      "icon": "build/icon.icns",
+      "icon": "build/icon-dev.icns",
       "executableArgs": [
         "--no-sandbox"
       ],
