@@ -118,6 +118,8 @@ try {
     isValidWindowsExecutable,
     buildWindowsNsisApplyScript,
     buildWindowsPortableSwapScript,
+    buildNsisDirArg,
+    isSafeNsisInstallDirArg,
     deriveFallbackRelease
   } = require(outFile)
 
@@ -1103,11 +1105,12 @@ try {
     const nsisScript = buildWindowsNsisApplyScript()
     const portableScript = buildWindowsPortableSwapScript()
     check(
-      '11f-1 NSIS 脚本：等旧 PID → 静默安装 /S --updated --force-run /D=<安装目录>（/D= 为最后一参且不带引号）',
+      '11f-1 NSIS 脚本：等旧 PID → 静默安装 /S --updated，安装目录经白名单校验后以 %MIR_UPDATE_NSIS_DIRARG% 作为最后一参',
       nsisScript.includes('tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%"') &&
-        nsisScript.includes('"%MIR_UPDATE_SETUP%" /S --updated %FORCE% /D=%MIR_UPDATE_INSTALL_DIR%') &&
+        nsisScript.includes('"%MIR_UPDATE_SETUP%" /S --updated %FORCE% %MIR_UPDATE_NSIS_DIRARG% >>"%MIR_UPDATE_LOG%" 2>&1') &&
         nsisScript.includes('set "FORCE=--force-run"') &&
-        /\/D=%MIR_UPDATE_INSTALL_DIR%\s*\r?\n/.test(nsisScript),
+        /%MIR_UPDATE_NSIS_DIRARG%\s*>>/.test(nsisScript) &&
+        !nsisScript.includes('/D=%MIR_UPDATE_INSTALL_DIR%'),
       nsisScript.split('\r\n').slice(-4).join(' | ')
     )
     check(
@@ -1146,8 +1149,122 @@ try {
     )
   }
 
+  // --- 12. 验收修复：未打包早退（P2-1）+ .cmd 元字符安全（P3-1）+ 注释文案（P3-5） ---
+  {
+    const updaterSrcP2 = readFileSync(join(root, 'src/main/updater.ts'), 'utf8')
+    check(
+      '12a-1 checkForUpdate 入口有 !app.isPackaged 早退（npm run dev 不查更新、不把 electron dist 当安装目录）',
+      /async function checkForUpdate\(manual: boolean\): Promise<void> \{\s*\n\s*\/\/[^\n]*\n\s*if \(!app\.isPackaged\) \{/.test(updaterSrcP2) &&
+        updaterSrcP2.includes("logToFile(`checkForUpdate skipped: app is not packaged (manual=${manual})`)")
+    )
+    check(
+      '12a-2 checkForUpdateNow / prepareWindowsFullUpdate / performPendingUpdate 三处都有 !app.isPackaged 拦截',
+      /export async function checkForUpdateNow[\s\S]{0,200}if \(!app\.isPackaged\) return\n\s+await checkForUpdate\(manual\)/.test(
+        updaterSrcP2
+      ) &&
+        /async function prepareWindowsFullUpdate[\s\S]{0,400}if \(!app\.isPackaged\) \{[\s\S]{0,200}return\n\s+\}/.test(updaterSrcP2) &&
+        /export function performPendingUpdate[\s\S]{0,400}if \(!app\.isPackaged\) return false/.test(updaterSrcP2),
+      JSON.stringify({
+        now: /export async function checkForUpdateNow[\s\S]{0,200}if \(!app\.isPackaged\) return/.test(
+          updaterSrcP2
+        ),
+        prep: /async function prepareWindowsFullUpdate[\s\S]{0,400}if \(!app\.isPackaged\)/.test(updaterSrcP2),
+        apply: /export function performPendingUpdate[\s\S]{0,400}if \(!app\.isPackaged\) return false/.test(
+          updaterSrcP2
+        )
+      })
+    )
+
+    // 12b NSIS /D= 白名单：安全路径保留 /D=，含 cmd 元字符（& 与 % 等）时整条置空
+    check(
+      '12b-1 buildNsisDirArg 安全目录返回 /D=<目录>，含 & | < > ^ % 时返回空字符串',
+      buildNsisDirArg('C:\\Users\\x\\AppData\\Local\\Programs\\mir-dev') ===
+        '/D=C:\\Users\\x\\AppData\\Local\\Programs\\mir-dev' &&
+        buildNsisDirArg('D:\\Tools\\MIR Dev') === '/D=D:\\Tools\\MIR Dev' &&
+        buildNsisDirArg('C:\\A&B\\MIR') === '' &&
+        buildNsisDirArg('C:\\100%\\MIR') === '' &&
+        buildNsisDirArg('C:\\A^B\\MIR') === '' &&
+        buildNsisDirArg('C:\\A|B\\MIR') === '' &&
+        buildNsisDirArg('C:\\A<B\\MIR') === '' &&
+        buildNsisDirArg('C:\\A\"B\\MIR') === '' &&
+        buildNsisDirArg('C:\\MIR\\') === '' &&
+        buildNsisDirArg('') === '' &&
+        isSafeNsisInstallDirArg('C:\\Program Files\\MIR') === true &&
+        isSafeNsisInstallDirArg('C:\\A&B') === false &&
+        isSafeNsisInstallDirArg('C:\\100%') === false,
+      JSON.stringify({
+        ok: buildNsisDirArg('C:\\Program Files\\MIR'),
+        amp: buildNsisDirArg('C:\\A&B\\MIR'),
+        pct: buildNsisDirArg('C:\\100%\\MIR')
+      })
+    )
+    const nsisSc = buildWindowsNsisApplyScript()
+    const portSc = buildWindowsPortableSwapScript()
+    check(
+      '12b-2 .cmd 脚本里 echo 的路径均用双引号包裹（含 & 与 % 的路径不会被 cmd 截断/当命令执行）',
+      nsisSc.includes('setup="%MIR_UPDATE_SETUP%" dir="%MIR_UPDATE_INSTALL_DIR%"') &&
+        portSc.includes('new="%MIR_UPDATE_NEW%" target="%MIR_UPDATE_TARGET%"') &&
+        !nsisSc.includes('setup=%MIR_UPDATE_SETUP%') &&
+        !nsisSc.includes('dir=%MIR_UPDATE_INSTALL_DIR%') &&
+        !portSc.includes('new=%MIR_UPDATE_NEW%') &&
+        !portSc.includes('target=%MIR_UPDATE_TARGET%') &&
+        !nsisSc.includes(`echo [win-swap] nsis start old_pid=%MIR_UPDATE_OLD_PID% setup="%MIR_UPDATE_SETUP%" dir="%MIR_UPDATE_INSTALL_DIR%" &`)
+    )
+    check(
+      '12b-3 .cmd 脚本所有路径变量引用都在双引号内，裸写的 % 路径仅剩 NSIS 白名单参数 %MIR_UPDATE_NSIS_DIRARG%',
+      (() => {
+        const lines = [...nsisSc.split(/\r?\n/), ...portSc.split(/\r?\n/)]
+        const barePathRefs = lines.filter((ln) => {
+          const refs = ln.match(/%MIR_UPDATE_[A-Z_]+%/g) || []
+          return refs.some((r) => {
+            if (r === '%MIR_UPDATE_NSIS_DIRARG%') return false
+            // 变量引用必须紧跟双引号内：检查该引用所在处是否在引号包裹中
+            const idx = ln.indexOf(r)
+            const before = ln.slice(0, idx)
+            const quoteCount = (before.match(/"/g) || []).length
+            return quoteCount % 2 === 0
+          })
+        })
+        return barePathRefs.length === 0
+      })(),
+      [...nsisSc.split(/\r?\n/), ...portSc.split(/\r?\n/)]
+        .filter((ln) => (ln.match(/%MIR_UPDATE_[A-Z_]+%/g) || []).some((r) => r !== '%MIR_UPDATE_NSIS_DIRARG%'))
+        .slice(0, 4)
+        .join(' | ')
+    )
+    check(
+      '12b-4 updater.ts 把白名单校验结果经 MIR_UPDATE_NSIS_DIRARG 传入（仅 win-nsis 模式）',
+      updaterSrcP2.includes('MIR_UPDATE_NSIS_DIRARG:') &&
+        updaterSrcP2.includes("mode === 'win-nsis' ? buildNsisDirArg(path.dirname(targetExe)) : ''") &&
+        updaterSrcP2.includes('buildNsisDirArg,')
+    )
+
+    // 12c 注释 / 自述文案与实际行为一致（不改变 i18n key）
+    check(
+      '12c-1 index.ts / ipc.ts / preload 注释已覆盖 macOS + Windows（不再写死 On macOS / open dmg）',
+      readFileSync(join(root, 'src/main/index.ts'), 'utf8').includes(
+        '// On macOS and Windows, silently apply a pending update when the user quits the app.'
+      ) &&
+        readFileSync(join(root, 'src/main/ipc.ts'), 'utf8').includes('Windows: NSIS silent install or portable exe swap') &&
+        readFileSync(join(root, 'src/preload/index.ts'), 'utf8').includes('Windows: NSIS silent install / portable exe swap') &&
+        !readFileSync(join(root, 'src/preload/index.ts'), 'utf8').includes('open dmg to drag-install')
+    )
+    check(
+      '12c-2 selfDocs 中 --force-run 不再写成固定参数（说明仅重启时附加），并提及未打包态不更新',
+      (() => {
+        const docsSrc = readFileSync(join(root, 'src/main/assistant/selfDocs.ts'), 'utf8')
+        return (
+          docsSrc.includes('静默 /S --updated，重启时附加 --force-run') &&
+          !docsSrc.includes('静默 /S --updated --force-run') &&
+          docsSrc.includes('未打包态（npm run dev）不检查也不执行更新替换')
+        )
+      })()
+    )
+  }
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`)
   process.exit(failed > 0 ? 1 : 0)
+
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

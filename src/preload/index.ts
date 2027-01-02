@@ -375,7 +375,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('webview:new-window', listener)
   },
 
-  // Updater (macOS: auto-check/download from GitHub Releases, open dmg to drag-install)
+  // Updater (macOS: auto-check/download from GitHub Releases, detached .app swap;
+  //          Windows: NSIS silent install / portable exe swap, applied on quit)
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   applyUpdate: () => ipcRenderer.invoke('updater:apply'),
   setAutoUpdate: (enabled: boolean) => ipcRenderer.invoke('updater:setAutoUpdate', enabled),

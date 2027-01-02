@@ -465,7 +465,8 @@ export function setupIpcHandlers(): void {
     }
   })
 
-  // --- Updater (macOS: download zip from GitHub Releases, silent replace on quit) ---
+  // --- Updater (macOS: zip/blockmap from GitHub Releases, detached .app swap on quit;
+  //     Windows: NSIS silent install or portable exe swap, applied on quit) ---
   ipcMain.handle('updater:check', async () => {
     await checkForUpdateNow(true)
   })

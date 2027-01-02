@@ -32,6 +32,7 @@ import {
   writeJsonAtomic
 } from './hotUpdateUtils'
 import {
+  buildNsisDirArg,
   buildWindowsNsisApplyScript,
   buildWindowsPortableSwapScript,
   decideUpdateAvailability,
@@ -1865,6 +1866,12 @@ async function tryHotUpdate(tag: string, remoteVersion: string): Promise<boolean
  * 校验 PE 头后挂到 downloadedAppPath，apply 阶段由外部 detached .cmd 脚本完成安装/替换。
  */
 async function prepareWindowsFullUpdate(latest: LatestRelease, remoteVersion: string): Promise<void> {
+  // 开发态（npm run dev）app.getPath('exe') 是 node_modules/electron/dist/electron.exe，
+  // 绝不能把它的目录当成安装目录去执行 NSIS /D=
+  if (!app.isPackaged) {
+    logToFile('[win] full update skipped: app is not packaged')
+    return
+  }
   const portable = isWindowsPortable()
   const target = resolveWindowsFullUpdateTarget({
     portable,
@@ -1928,6 +1935,11 @@ async function prepareWindowsFullUpdate(latest: LatestRelease, remoteVersion: st
 }
 
 async function checkForUpdate(manual: boolean): Promise<void> {
+  // 未打包（npm run dev）不做更新检查：避免把 electron dist 路径当安装目录执行全量替换
+  if (!app.isPackaged) {
+    logToFile(`checkForUpdate skipped: app is not packaged (manual=${manual})`)
+    return
+  }
   if (busy) {
     // A check is already in flight. If this is a manual request, upgrade
     // the running check so its result events are treated as manual.
@@ -2214,6 +2226,7 @@ export function initUpdater(getWin: () => BrowserWindow | null): void {
 
 export async function checkForUpdateNow(manual = false): Promise<void> {
   if (!isUpdaterPlatformSupported()) return
+  if (!app.isPackaged) return
   await checkForUpdate(manual)
 }
 
@@ -2356,6 +2369,9 @@ function spawnWindowsSwapScript(
       MIR_UPDATE_RELAUNCH: relaunch ? '1' : '0',
       MIR_UPDATE_SETUP: artifactPath,
       MIR_UPDATE_INSTALL_DIR: path.dirname(targetExe),
+      // NSIS 的 /D= 必须裸写（不能加引号），所以先做白名单校验：含 cmd 元字符时置空、不传 /D=
+      MIR_UPDATE_NSIS_DIRARG:
+        mode === 'win-nsis' ? buildNsisDirArg(path.dirname(targetExe)) : '',
       MIR_UPDATE_NEW: artifactPath,
       MIR_UPDATE_TARGET: targetExe
     }
@@ -2407,6 +2423,8 @@ export function performPendingUpdate(relaunch = false): boolean {
   if (pendingHotUpdate) {
     return activatePendingHotUpdate()
   }
+  // 未打包态绝不调度全量安装/替换脚本（dev 的 exe 在 node_modules/electron/dist）
+  if (!app.isPackaged) return false
   if (!isUpdaterPlatformSupported()) return false
   if (!downloadedAppPath || !fs.existsSync(downloadedAppPath)) return false
   if (process.platform === 'win32') {

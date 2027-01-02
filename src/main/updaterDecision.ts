@@ -89,6 +89,28 @@ export function isValidWindowsExecutable(prefix: Uint8Array, size: number): bool
   return prefix[0] === 0x4d && prefix[1] === 0x5a
 }
 
+/**
+ * NSIS 安装目录 `/D=` 参数的白名单判定。
+ *
+ * NSIS 规定 `/D=<目录>` 必须是最后一个参数且不能加引号（multiUser.nsh 手工解析 /D=），
+ * 因此该值会裸露在 cmd 命令行上：含 `& | < > ^ % "` 等元字符时会被截断甚至当命令执行。
+ * 这类目录直接不传 `/D=`（安装器会从注册表读取上次安装目录，原地升级仍然有效）。
+ */
+const NSIS_DIR_UNSAFE_RE = /[&|<>^%"\r\n\0]/
+
+export function isSafeNsisInstallDirArg(dir: string): boolean {
+  if (!dir || dir.length === 0) return false
+  if (NSIS_DIR_UNSAFE_RE.test(dir)) return false
+  // 结尾反斜杠（如 `C:\` 或手动补的 `C:\MIR\`）在裸写的 /D= 上语义不清，保守拒绝
+  if (dir.endsWith('\\')) return false
+  return true
+}
+
+/** 由安装目录生成 NSIS `/D=` 参数：不安全时返回空字符串（不传 /D=）。 */
+export function buildNsisDirArg(installDir: string): string {
+  return isSafeNsisInstallDirArg(installDir) ? `/D=${installDir}` : ''
+}
+
 export function parseVersion(v: string): ParsedVersion | null {
   const cleaned = v.replace(/^dev-/, '').replace(/^v/, '')
   const m = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-dev\.(\d+))?/)
@@ -346,6 +368,16 @@ export function decideUpdateAvailability(latest: LatestRelease, localVersion: st
 }
 
 /**
+ * .cmd 脚本路径安全约定（portable / NSIS 两个脚本共用）：
+ * - 所有路径只通过环境变量传入，不拼进 .cmd 文本。cmd 对 `%VAR%` 只做一次展开，值里的 `%`
+ *   不会被二次展开，因此无需把值转义成 `%%`；
+ * - echo / move / start / 重定向里的路径一律用双引号包裹（双引号内 cmd 不解释 `& | < > ^`，
+ *   也不拆分空格），避免路径含元字符时截断或当命令执行；
+ * - 唯一不能加引号的是 NSIS 的 `/D=<目录>`（NSIS 规定裸写且放最后）：值由 `buildNsisDirArg()`
+ *   白名单校验，含元字符时整个 `/D=` 参数为空，绝不把未校验字符串交给 cmd。
+ */
+
+/**
  * Windows portable 全量更新：退出后由外部 detached 脚本完成替换。
  *
  * 参数全部通过环境变量传入（避免 cmd 引号 / 空格转义问题）：
@@ -358,7 +390,7 @@ export function buildWindowsPortableSwapScript(): string {
     '@echo off',
     'setlocal EnableExtensions',
     'if "%MIR_UPDATE_LOG%"=="" exit /b 1',
-    '>>"%MIR_UPDATE_LOG%" echo [win-swap] portable start old_pid=%MIR_UPDATE_OLD_PID% new=%MIR_UPDATE_NEW% target=%MIR_UPDATE_TARGET%',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] portable start old_pid="%MIR_UPDATE_OLD_PID%" new="%MIR_UPDATE_NEW%" target="%MIR_UPDATE_TARGET%"',
     'set /a WAIT=0',
     ':waitloop',
     'tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%" /NH 2>nul | find /I "%MIR_UPDATE_OLD_PID%" >nul',
@@ -391,7 +423,8 @@ export function buildWindowsPortableSwapScript(): string {
  * Windows NSIS 安装版全量更新：退出后由外部 detached 脚本静默执行下载的 Setup exe。
  *
  * 参数（环境变量）：
- *   MIR_UPDATE_OLD_PID / MIR_UPDATE_SETUP / MIR_UPDATE_INSTALL_DIR / MIR_UPDATE_RELAUNCH / MIR_UPDATE_LOG
+ *   MIR_UPDATE_OLD_PID / MIR_UPDATE_SETUP / MIR_UPDATE_INSTALL_DIR / MIR_UPDATE_NSIS_DIRARG /
+ *   MIR_UPDATE_RELAUNCH / MIR_UPDATE_LOG
  *
  * 静默参数依据（electron-builder 26 的 NSIS 模板，非臆测）：
  * - `/S`：NSIS 标准静默开关（SetSilent / ${Silent}），assisted 安装页全部跳过（installer.nsh / assistedInstaller.nsh）。
@@ -400,8 +433,10 @@ export function buildWindowsPortableSwapScript(): string {
  *   `--updated` 确保不删除用户数据（installUtil.nsh）。
  * - `--force-run`：assisted 安装器在静默模式下只有 ${isForceRun} 才会在安装完成后重启应用
  *   （installSection.nsh：`${if} ${isForceRun} ${andIf} ${Silent} !insertmacro doStartApp`）。
- * - `/D=<安装目录>`：NSIS 规定必须是最后一个参数且不能带引号（multiUser.nsh 手工解析 /D=）。
- *   传入当前 exe 所在目录，确保自定义安装目录也被原地更新。
+ * - `/D=<安装目录>`：NSIS 规定必须是最后一个参数且不能带引号（multiUser.nsh 手工解析 `/D=`）。
+ *   该参数由 Node 侧 `buildNsisDirArg()` 校验后经 `MIR_UPDATE_NSIS_DIRARG` 传入：目录安全时展开为
+ *   `/D=<目录>`（原地更新自定义安装目录）；含 cmd 元字符（`& | < > ^ % "`）时为空、不传 `/D=`，
+ *   安装器会从注册表读取上次安装目录继续升级。
  * 安装目录在 Program Files 等非用户可写目录时，安装器会通过 UAC 提权（RequestExecutionLevel user +
  * UAC 插件）；用户拒绝 UAC 时安装器以非 0 退出，详情见设置页日志 updater.log。
  */
@@ -410,7 +445,7 @@ export function buildWindowsNsisApplyScript(): string {
     '@echo off',
     'setlocal EnableExtensions',
     'if "%MIR_UPDATE_LOG%"=="" exit /b 1',
-    '>>"%MIR_UPDATE_LOG%" echo [win-swap] nsis start old_pid=%MIR_UPDATE_OLD_PID% setup=%MIR_UPDATE_SETUP% dir=%MIR_UPDATE_INSTALL_DIR%',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] nsis start old_pid="%MIR_UPDATE_OLD_PID%" setup="%MIR_UPDATE_SETUP%" dir="%MIR_UPDATE_INSTALL_DIR%"',
     'set /a WAIT=0',
     ':waitloop',
     'tasklist /FI "PID eq %MIR_UPDATE_OLD_PID%" /NH 2>nul | find /I "%MIR_UPDATE_OLD_PID%" >nul',
@@ -423,8 +458,8 @@ export function buildWindowsNsisApplyScript(): string {
     '>>"%MIR_UPDATE_LOG%" echo [win-swap] old process gone after %WAIT%s',
     'set "FORCE="',
     'if /I "%MIR_UPDATE_RELAUNCH%"=="1" set "FORCE=--force-run"',
-    '>>"%MIR_UPDATE_LOG%" echo [win-swap] running installer /S --updated %FORCE% /D=%MIR_UPDATE_INSTALL_DIR%',
-    '"%MIR_UPDATE_SETUP%" /S --updated %FORCE% /D=%MIR_UPDATE_INSTALL_DIR% >>"%MIR_UPDATE_LOG%" 2>&1',
+    '>>"%MIR_UPDATE_LOG%" echo [win-swap] running installer /S --updated %FORCE% %MIR_UPDATE_NSIS_DIRARG%',
+    '"%MIR_UPDATE_SETUP%" /S --updated %FORCE% %MIR_UPDATE_NSIS_DIRARG% >>"%MIR_UPDATE_LOG%" 2>&1',
     'set "RC=%ERRORLEVEL%"',
     '>>"%MIR_UPDATE_LOG%" echo [win-swap] installer exit=%RC%',
     'exit /b %RC%'

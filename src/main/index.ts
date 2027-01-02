@@ -815,7 +815,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-// On macOS, silently apply a pending update when the user quits the app.
+// On macOS and Windows, silently apply a pending update when the user quits the app.
+// macOS: detached .app swap script; Windows: detached .cmd (NSIS silent install or portable exe move /Y).
 // before-quit fires for Cmd+Q, window close (on macOS the app stays alive),
 // and explicit app.quit(). We ONLY intercept when there is a pending update
 // ready to apply — otherwise every quit would be delayed by a preventDefault
