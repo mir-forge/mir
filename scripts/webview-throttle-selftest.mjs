@@ -923,6 +923,56 @@ function testSourceGates() {
   check('@shared/webviewThrottle 存在', existsSync(rel('src/shared/webviewThrottle.ts')))
 }
 
+/* ── T8 Electron 45 sandboxed preload 兼容性门禁 ──────────────────────────
+ * Electron 45 移除了 sandboxed preload 里的 Buffer / setImmediate / clearImmediate / process
+ * 这些 Node 垫片（preload 只剩 electron 白名单 API：ipcRenderer / contextBridge / webFrame…）。
+ * MIR 的两个 preload 现在都是干净的；这里打真包 + 断言，防止以后有人顺手把 Node 全局
+ * 写回 preload —— 这种回退在 Electron 45 上会直接抛错，类型检查发现不了。
+ * 检查对象：① esbuild 现场打的两个 preload bundle（CI 的 Selftest 在 Build 之前跑，out/ 还不存在）；
+ *          ② 若 out/preload/*.js 已存在（本地已构建）也一并校验真实产物。
+ */
+{
+  console.log('\nT8  Electron 45 sandboxed preload 兼容性（禁止 Buffer / setImmediate / clearImmediate / process.）')
+  const FORBIDDEN = [
+    ['Buffer', /\bBuffer\b/],
+    ['setImmediate', /\bsetImmediate\b/],
+    ['clearImmediate', /\bclearImmediate\b/],
+    ['process.', /\bprocess\./]
+  ]
+  const entries = [
+    ['index', 'src/preload/index.ts', 'preload-index.cjs'],
+    ['webview', 'src/preload/webview.ts', 'preload-webview.cjs']
+  ]
+  for (const [name, entry, outName] of entries) {
+    const outFile = join(work, outName)
+    execFileSync(
+      esbuild,
+      [
+        rel(entry),
+        '--bundle',
+        '--format=cjs',
+        '--platform=browser',
+        '--external:electron',
+        `--alias:@shared=${rel('src/shared')}`,
+        `--outfile=${outFile}`,
+        '--log-level=warning'
+      ],
+      { cwd: root, stdio: 'pipe' }
+    )
+    const bundled = readFileSync(outFile, 'utf8')
+    for (const [label, re] of FORBIDDEN) {
+      check(`打包后的 preload/${name} 不含 ${label}`, !re.test(bundled), (bundled.match(re) ?? [])[0])
+    }
+    const builtPath = rel(`out/preload/${name}.js`)
+    if (existsSync(builtPath)) {
+      const built = readFileSync(builtPath, 'utf8')
+      for (const [label, re] of FORBIDDEN) {
+        check(`真实产物 out/preload/${name}.js 不含 ${label}`, !re.test(built), (built.match(re) ?? [])[0])
+      }
+    }
+  }
+}
+
 console.log(`\n${failed === 0 ? '✅' : '❌'} webview-throttle:selftest 通过 ${passed} / 失败 ${failed}`)
 if (failed > 0) {
   console.error('失败项：\n  - ' + failures.join('\n  - '))

@@ -178,7 +178,7 @@ MIR 提供覆盖 UI、主进程能力、浏览器脚本与智能体能力的统�
 
 ### 环境要求
 
-- **Node.js ≥ 22.12**（Electron 44 的二进制下载依赖 `@electron/get` 5.x）
+- **Node.js ≥ 22.12**（Electron 45 的二进制下载依赖 `@electron/get` 5.x）
 - **macOS 13+** (Apple Silicon) / **Windows 10+** / **Linux** (x64 / arm64)
 - **Git**
 
@@ -273,7 +273,7 @@ mir/
 
 | 层级 | 核心技术 |
 |---|---|
-| 桌面框架 | Electron 44（Chromium 152 / Node 24） |
+| 桌面框架 | Electron 45（Chromium 156 / Node 24） |
 | 构建工具 | electron-vite + Vite 6 + TypeScript 5.7 |
 | 前端界面 | Vue 3 + Pinia + vue-i18n |
 | 编辑器与终端 | Monaco Editor 0.55 + `@xterm/xterm` v6 + `node-pty` |
