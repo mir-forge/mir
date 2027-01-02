@@ -38,7 +38,9 @@ export const MINGIT_RELATIVE_PATHS = {
   git: path.join('cmd', 'git.exe'),
   cmdDir: 'cmd',
   usrBin: path.join('usr', 'bin'),
-  mingwBin: path.join('mingw64', 'bin')
+  // 这一版 Git for Windows（MinGit/PortableGit 同源）的 MINGW 前缀是 ucrt64；
+  // 上一版写的 mingw64 是历史遗留（那棵树的 mingw64/ 只有一个 GCM shim，已被裁剪）。
+  ucrtBin: path.join('ucrt64', 'bin')
 } as const
 
 export interface BundledMingitPaths {
@@ -56,7 +58,8 @@ export interface BundledMingitPaths {
   cmdDir: string
   /** `<root>/usr/bin` —— coreutils 目录（放进 PATH，否则裸 usr/bin/bash.exe 找不到 ls 等）。 */
   usrBin: string
-  mingwBin: string
+  /** `<root>/ucrt64/bin` —— MINGW 前缀目录（git.exe 本体与它的 dll 都在这）。 */
+  ucrtBin: string
 }
 
 export interface BundledMingitShell {
@@ -99,7 +102,7 @@ export function resolveBundledMingit(resourcesDir: string): BundledMingitPaths {
     git: present ? firstExisting(path.join(root, MINGIT_RELATIVE_PATHS.git)) : null,
     cmdDir: path.join(root, MINGIT_RELATIVE_PATHS.cmdDir),
     usrBin: path.join(root, MINGIT_RELATIVE_PATHS.usrBin),
-    mingwBin: path.join(root, MINGIT_RELATIVE_PATHS.mingwBin)
+    ucrtBin: path.join(root, MINGIT_RELATIVE_PATHS.ucrtBin)
   }
 }
 

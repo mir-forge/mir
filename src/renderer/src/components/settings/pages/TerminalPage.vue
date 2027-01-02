@@ -185,18 +185,23 @@ function onFontSizeInput(e: Event) {
 }
 
 onMounted(async () => {
-  // 只探测绝对路径：Windows 预设里的 `powershell.exe` / `cmd.exe` 是裸命令名（走 PATH 解析），
-  // 拿它去 exists() 只会得到 false，把可用预设误标成禁用。
-  const probe = (p: string): boolean => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)
-  const results = await Promise.all(
-    SHELL_PRESETS.map(async (p) => {
-      if (!probe(p.path)) return [p.path, true] as const
-      try {
-        return [p.path, await window.electronAPI.exists(p.path)] as const
-      } catch {
-        return [p.path, true] as const
+  // 与主进程 resolvePtyShell 同一套判定（UI 说可用就必须真的能用）：
+  //   - 绝对路径（macOS 的 /bin/zsh、Windows 的 C:\Program Files\Git\bin\bash.exe）→ exists；
+  //   - Windows 裸命令名（powershell.exe / cmd.exe）→ 主进程按 PATH + PATHEXT 解析
+  //     （直接拿裸名去 exists() 只会得到 false，会把可用预设误标成禁用）。
+  const isBareName = (p: string): boolean => !p.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(p)
+  const probe = async (p: string): Promise<boolean> => {
+    try {
+      if (IS_WIN && isBareName(p)) {
+        return Boolean(await window.electronAPI.resolveShellExecutable(p))
       }
-    })
+      return await window.electronAPI.exists(p)
+    } catch {
+      return true
+    }
+  }
+  const results = await Promise.all(
+    SHELL_PRESETS.map(async (p) => [p.path, await probe(p.path)] as const)
   )
   const next: Record<string, boolean> = {}
   for (const [path, ok] of results) next[path] = ok

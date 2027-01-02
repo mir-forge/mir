@@ -5,6 +5,7 @@ import * as path from 'path'
 import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
+import { resolveWindowsExecutable } from './ptyShell'
 import { TITLE_BAR_OVERLAY_HEIGHT } from './launchArgs'
 import {
   closeRemoteTerminal,
@@ -239,6 +240,17 @@ export function setupIpcHandlers(): void {
   ipcMain.handle('fs:exists', async (_e, p: string) => {
     if (typeof p !== 'string' || !p.trim()) return false
     return fs.existsSync(expandHomePath(p))
+  })
+
+  // 终端 shell 预设 / 自定义 shell 的可用性探测：与 pty:create 里 resolvePtyShell 的
+  // 解析口径一致（Windows 裸命令名走 PATH + PATHEXT 解析），保证「UI 说可用 = 真的能用」。
+  // 返回解析后的绝对路径，解析不到返回 null。
+  ipcMain.handle('fs:resolveShellExecutable', async (_e, name: string) => {
+    if (typeof name !== 'string' || !name.trim()) return null
+    const trimmed = name.trim()
+    if (process.platform === 'win32') return resolveWindowsExecutable(trimmed)
+    const expanded = expandHomePath(trimmed)
+    return fs.existsSync(expanded) ? expanded : null
   })
 
   ipcMain.handle('fs:mkdir', async (_e, dirPath: string) => {

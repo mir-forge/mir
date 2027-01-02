@@ -162,6 +162,136 @@ eq(
   'win32 自定义 shell 不存在 → 回退内置 bash'
 )
 
+console.log('— 2b. Windows：裸命令名（powershell.exe / cmd / pwsh）按 PATH + PATHEXT 解析（P2-1） —')
+// 设置页 Windows 预设写的是裸命令名；以前用 fs.existsSync('powershell.exe') 判断 → 恒 false
+// → 选了 PowerShell 预设也被静默回退成内置 Git Bash。现在按 PATH + PATHEXT 解析成绝对路径。
+const winPathEnv = {
+  // 真实 Windows 的 PATH 里既有 System32 也有 WindowsPowerShell\v1.0（powershell.exe 就在后者）
+  Path: 'C:\\Windows\\System32;C:\\Windows\\System32\\WindowsPowerShell\\v1.0;"C:\\Program Files\\PowerShell\\7";C:\\Tools',
+  PATHEXT: '.COM;.EXE;.BAT;.CMD'
+}
+// 模拟文件系统：只认这几个文件（大小写不敏感，像 Windows 一样）
+const winFiles = new Set(
+  [
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    'C:\\Windows\\System32\\cmd.exe',
+    'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    'C:\\Tools\\mytool.bat',
+    bundledBash.path
+  ].map((p) => p.toLowerCase())
+)
+const winExists = (p) => winFiles.has(String(p).toLowerCase())
+
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'powershell.exe',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    env: winPathEnv,
+    fileExists: winExists
+  }),
+  { shell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'], kind: 'user' },
+  'P2-1：userShell=powershell.exe（裸名）→ 解析成绝对路径并真正生效（不再静默回退内置 bash）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'cmd.exe',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    env: winPathEnv,
+    fileExists: winExists
+  }),
+  { shell: 'C:\\Windows\\System32\\cmd.exe', args: [], kind: 'user' },
+  'P2-1：userShell=cmd.exe（裸名）→ 解析成绝对路径，参数为空（不带 -l）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'pwsh',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    env: winPathEnv,
+    fileExists: winExists
+  }),
+  { shell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoLogo'], kind: 'user' },
+  'P2-1：不带扩展名的裸名 pwsh → 按 PATHEXT 补 .exe（PATH 里带引号的目录也能解析）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'mytool.bat',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    env: winPathEnv,
+    fileExists: winExists
+  }),
+  { shell: 'C:\\Tools\\mytool.bat', args: [], kind: 'user' },
+  'P2-1：带扩展名的裸名 mytool.bat → 直接在 PATH 目录里命中'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'not-installed.exe',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    env: winPathEnv,
+    fileExists: winExists
+  }),
+  { shell: bundledBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'P2-1：裸名在 PATH 里找不到 → 回退内置 bash（明确回退，不是假装生效）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'powershell.exe',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    env: { Path: '' },
+    fileExists: winExists
+  }),
+  { shell: bundledBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'P2-1：PATH 为空时裸名解析不到 → 回退内置 bash'
+)
+eq(
+  ptyShell.resolveWindowsExecutable('powershell.exe', { env: winPathEnv, fileExists: winExists }),
+  'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  'resolveWindowsExecutable：PATH + PATHEXT 解析（Path 键大小写不敏感）'
+)
+eq(
+  ptyShell.resolveWindowsExecutable('C:\\Windows\\System32\\cmd.exe', { env: winPathEnv, fileExists: winExists }),
+  'C:\\Windows\\System32\\cmd.exe',
+  'resolveWindowsExecutable：路径型输入只做存在性判断（不查 PATH）'
+)
+eq(
+  ptyShell.resolveWindowsExecutable('C:\\nope\\x.exe', { env: winPathEnv, fileExists: winExists }),
+  null,
+  'resolveWindowsExecutable：路径型输入不存在 → null'
+)
+eq(
+  ptyShell.resolveWindowsExecutable('cmd.exe', { env: { PATH: 'C:\\Windows\\System32' }, fileExists: winExists }),
+  'C:\\Windows\\System32\\cmd.exe',
+  'resolveWindowsExecutable：没有 PATHEXT 时用默认扩展名表（.EXE/.CMD/.BAT/.COM）'
+)
+eq(
+  ptyShell.resolveWindowsExecutable('   ', { env: winPathEnv, fileExists: winExists }),
+  null,
+  'resolveWindowsExecutable：空白输入 → null'
+)
+// POSIX 侧一字不变：裸名不做 PATH 解析，仍按 exists(userShell) 判断
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'darwin',
+    envShell: '/bin/zsh',
+    userShell: 'powershell.exe',
+    env: winPathEnv,
+    fileExists: existsYes
+  }),
+  { shell: 'powershell.exe', args: ['-l'], kind: 'user' },
+  'POSIX：userShell 仍按 exists() 判断、参数仍是 -l（不做 Windows 的 PATH 解析）'
+)
+
 console.log('— 3. Windows：缺内置包时的回退链 —')
 eq(
   ptyShell.resolvePtyShell({
@@ -171,8 +301,8 @@ eq(
     fileExists: (p) => /WindowsPowerShell/i.test(p)
   }),
   {
-    // 源码用 path.join 拼（在 Windows 上就是反斜杠；macOS 上跑这个自测时是正斜杠）
-    shell: path.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    // 源码用 path.win32.join 拼（任何平台都得到反斜杠路径）
+    shell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     args: ['-NoLogo'],
     kind: 'powershell'
   },
@@ -219,7 +349,7 @@ const winEnv = ptyShell.buildPtyEnv({
     git: 'C:\\MIR\\resources\\mingit\\cmd\\git.exe',
     cmdDir: 'C:\\MIR\\resources\\mingit\\cmd',
     usrBin: 'C:\\MIR\\resources\\mingit\\usr\\bin',
-    mingwBin: 'C:\\MIR\\resources\\mingit\\mingw64\\bin'
+    ucrtBin: 'C:\\MIR\\resources\\mingit\\ucrt64\\bin'
   }
 })
 eq(
@@ -263,7 +393,7 @@ const winEnvUserMsystem = ptyShell.buildPtyEnv({
     git: null,
     cmdDir: 'C:\\MIR\\resources\\mingit\\cmd',
     usrBin: 'C:\\MIR\\resources\\mingit\\usr\\bin',
-    mingwBin: 'C:\\MIR\\resources\\mingit\\mingw64\\bin'
+    ucrtBin: 'C:\\MIR\\resources\\mingit\\ucrt64\\bin'
   }
 })
 eq(
@@ -293,6 +423,21 @@ eq(
   [resolved.present, resolved.bash !== null, resolved.git !== null, resolved.sh !== null],
   [true, true, true, true],
   'resolveBundledMingit：bin/bash.exe、cmd/git.exe、usr/bin/sh.exe 都解析到'
+)
+eq(
+  resolved.ucrtBin,
+  path.join(mingit, 'ucrt64', 'bin'),
+  'resolveBundledMingit：ucrtBin 指向 ucrt64/bin（P3-2：不再是历史遗留的 mingw64/bin）'
+)
+eq(
+  shellPaths.MINGIT_RELATIVE_PATHS.ucrtBin,
+  path.join('ucrt64', 'bin'),
+  'MINGIT_RELATIVE_PATHS 里是 ucrtBin（ucrt64/bin），没有 mingwBin 遗留'
+)
+eq(
+  'mingwBin' in shellPaths.MINGIT_RELATIVE_PATHS,
+  false,
+  'MINGIT_RELATIVE_PATHS 不再有 mingwBin（P3-2 清理）'
 )
 eq(
   shellPaths.resolveBundledMingitShell(fakeResources),

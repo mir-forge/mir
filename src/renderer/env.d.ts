@@ -41,6 +41,8 @@ interface ElectronAPI {
   readFile: (p: string, encoding?: string) => Promise<{ content: string; encoding: string }>
   writeFile: (p: string, content: string, encoding?: string) => Promise<void>
   exists: (p: string) => Promise<boolean>
+  /** 终端 shell 探测：把预设/自定义 shell 名字解析成绝对路径（Windows 裸命令名走 PATH），解析不到返回 null */
+  resolveShellExecutable: (name: string) => Promise<string | null>
   mkdir: (p: string) => Promise<void>
   rename: (oldPath: string, newPath: string) => Promise<void>
   deleteFile: (p: string) => Promise<void>
