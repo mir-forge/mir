@@ -21,6 +21,7 @@ import {
   type IconTint,
   type SiteIconMode
 } from '../../../shared/iconStyle'
+import { DEFAULT_AGENT_BASH_MODE, normalizeAgentBashMode, type AgentBashMode } from '../../../shared/agentBash'
 import { normalizeViewMode, type MarkdownViewMode } from '../composables/useMarkdownViewMode'
 import {
   defaultPresetForBase,
@@ -99,6 +100,8 @@ export interface Settings {
   /** 应用图标（Dock / 窗口）配色：16 个色彩变体之一，默认 'black'（纯黑字形，与发布通道图标一致） */
   appIcon?: AppIconSetting
   terminalShell: string
+  /** Windows Agent bash 来源：bundled（内置 MinGit，默认）/ system（系统 Git Bash，找不到回退内置） */
+  agentBash: AgentBashMode
   terminalFontSize: number
   gitExecutable: string
   defaultSearchEngine: string
@@ -159,6 +162,7 @@ const defaults: Settings = {
   siteIconMode: 'favicon',
   iconTint: 'neutral',
   terminalShell: '',
+  agentBash: DEFAULT_AGENT_BASH_MODE,
   terminalFontSize: 13,
   gitExecutable: 'git',
   defaultSearchEngine: 'https://www.google.com/search?q=',
@@ -310,6 +314,8 @@ export const useSettingsStore = defineStore('settings', () => {
       if ((cleaned as any).fontSize === 14) (cleaned as any).fontSize = 15
       // 非法 / 历史脏值兜底成默认样式，避免模板里出现未知 class
       ;(cleaned as any).statusStyle = normalizeStatusStyle((cleaned as any).statusStyle)
+      // Agent bash 来源：老存档没有该字段 → 默认 bundled；脏值一律归一到 bundled
+      ;(cleaned as any).agentBash = normalizeAgentBashMode((cleaned as any).agentBash)
       // 图标风格与网页图标来源：脏值 / 缺省一律归一（老存档没有这两个字段 → 走默认）
       ;(cleaned as any).iconStyle = normalizeIconStyle((cleaned as any).iconStyle)
       ;(cleaned as any).siteIconMode = normalizeSiteIconMode((cleaned as any).siteIconMode)
@@ -455,6 +461,10 @@ export const useSettingsStore = defineStore('settings', () => {
     if ('iconTint' in cleanPatch) {
       // 只接受 neutral / soft；其余一律归一到默认 neutral
       cleanPatch.iconTint = normalizeIconTint(cleanPatch.iconTint)
+    }
+    if ('agentBash' in cleanPatch) {
+      // 只接受 bundled / system；其余一律归一到默认 bundled
+      cleanPatch.agentBash = normalizeAgentBashMode(cleanPatch.agentBash)
     }
 
     const hasPreset = 'themePreset' in cleanPatch && cleanPatch.themePreset !== undefined

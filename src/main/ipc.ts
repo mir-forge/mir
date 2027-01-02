@@ -6,6 +6,8 @@ import * as iconv from 'iconv-lite'
 import * as jschardet from 'jschardet'
 import { createPtyProcess, closePtyProcess, writePtyProcess, resizePtyProcess } from './pty'
 import { resolveWindowsExecutable } from './ptyShell'
+import { resolveAgentBashPath } from '../shared/shellPaths'
+import { normalizeAgentBashMode } from '../shared/agentBash'
 import { TITLE_BAR_OVERLAY_HEIGHT } from './launchArgs'
 import {
   closeRemoteTerminal,
@@ -251,6 +253,20 @@ export function setupIpcHandlers(): void {
     if (process.platform === 'win32') return resolveWindowsExecutable(trimmed)
     const expanded = expandHomePath(trimmed)
     return fs.existsSync(expanded) ? expanded : null
+  })
+
+  // Agent bash（Windows）探测：返回 { path, source, fallback }，与主进程 buildEnv / pty 同一套判定。
+  ipcMain.handle('shell:resolveAgentBash', async (_e, mode: unknown) => {
+    try {
+      return resolveAgentBashPath(
+        normalizeAgentBashMode(mode),
+        { resourcesPath: process.resourcesPath, appPath: app.getAppPath() },
+        process.env,
+        fs.existsSync
+      )
+    } catch {
+      return { path: null, source: 'none', fallback: false }
+    }
   })
 
   ipcMain.handle('fs:mkdir', async (_e, dirPath: string) => {

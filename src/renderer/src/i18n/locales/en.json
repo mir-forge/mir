@@ -2113,6 +2113,11 @@
       "customShellLabel": "Custom shell path",
       "customShellDesc": "Absolute path to the executable.",
       "custom": "Custom",
+      "agentBashLabel": "Agent shell",
+      "agentBashDesc": "Which Git Bash the agent's bash tool and the built-in terminal use on Windows.",
+      "agentBashBundled": "Bundled MinGit",
+      "agentBashSystem": "System Git Bash",
+      "agentBashFallbackHint": "System Git Bash not found — falling back to bundled MinGit.",
       "fontSizeDesc": "Terminal font size (8–24)."
     },
     "browser": {

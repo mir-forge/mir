@@ -265,6 +265,7 @@ const resetDomains = computed<ResetDomain[]>(() => [
       'markdownPreview',
       'markdownViewMode',
       'terminalShell',
+      'agentBash',
       'terminalFontSize',
       'gitExecutable'
     ]

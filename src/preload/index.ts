@@ -163,6 +163,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   exists: (p: string) => ipcRenderer.invoke('fs:exists', p),
   /** 终端 shell 探测：把预设/自定义 shell 名字解析成绝对路径（Windows 裸命令名走 PATH），解析不到返回 null */
   resolveShellExecutable: (name: string) => ipcRenderer.invoke('fs:resolveShellExecutable', name),
+  /** Agent bash 探测（Windows）：返回 { path, source, fallback } */
+  resolveAgentBash: (mode: import('@shared/agentBash').AgentBashMode) =>
+    ipcRenderer.invoke('shell:resolveAgentBash', mode),
   mkdir: (p: string) => ipcRenderer.invoke('fs:mkdir', p),
   rename: (oldPath: string, newPath: string) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
   deleteFile: (p: string) => ipcRenderer.invoke('fs:delete', p),

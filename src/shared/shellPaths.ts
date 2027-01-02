@@ -19,13 +19,14 @@
  * 拿不到时返回 null，由调用方回退到系统 Git Bash / PowerShell / cmd。
  */
 import { existsSync } from 'node:fs'
-import path from 'node:path'
+import path, { win32 } from 'node:path'
+import type { AgentBashMode } from './agentBash'
 
 /** resources 下的目录名（与 electron-builder extraResources 的 to 一致，沿用历史名 mingit）。 */
 export const MINGIT_DIR_NAME = 'mingit'
 
 /**
- * 环境变量名：主进程把解析好的内置 bash 路径透传给 `ELECTRON_RUN_AS_NODE=1` 的 agent 子进程
+ * 环境变量名：主进程把解析好的 Agent bash 绝对路径（内置或系统）透传给 `ELECTRON_RUN_AS_NODE=1` 的 agent 子进程
  * （agent 子进程没有 electron `app`，拿不到 resourcesPath，只能由主进程传）。
  */
 export const MIR_BUNDLED_BASH_ENV = 'MIR_BUNDLED_BASH'
@@ -144,8 +145,100 @@ export function resolveBundledMingitShellInApp(ctx: AppPathContext): BundledMing
   return paths ? bundledMingitShell(paths) : null
 }
 
+function readEnvCI(
+  env: Record<string, string | undefined>,
+  name: string
+): string | undefined {
+  const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase())
+  if (!key) return undefined
+  const value = env[key]
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function envPathDirs(env: Record<string, string | undefined>): string[] {
+  const value = readEnvCI(env, 'Path') ?? ''
+  return value
+    .split(';')
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean)
+}
+
 /**
- * 读取主进程透传的内置 bash 路径（agent 子进程侧用）。
+ * 探测系统 Git Bash（Windows）。纯函数：env / fileExists 可注入，方便跨平台自测。
+ * 候选顺序：%ProgramFiles%\Git → %ProgramFiles(x86)%\Git → %LOCALAPPDATA%\Programs\Git
+ * → PATH 上 git.exe 所属 Git 安装 → PATH 上 bash.exe（仅路径含 `\git\`，避免误选 WSL bash）。
+ */
+export function resolveSystemGitBash(
+  env: Record<string, string | undefined> = process.env,
+  fileExists: (p: string) => boolean = existsSync
+): string | null {
+  const roots: string[] = []
+  const programFiles = readEnvCI(env, 'ProgramFiles') ?? readEnvCI(env, 'ProgramW6432')
+  if (programFiles) roots.push(win32.join(programFiles, 'Git'))
+  const programFilesX86 = readEnvCI(env, 'ProgramFiles(x86)')
+  if (programFilesX86) roots.push(win32.join(programFilesX86, 'Git'))
+  const localAppData = readEnvCI(env, 'LOCALAPPDATA')
+  if (localAppData) roots.push(win32.join(localAppData, 'Programs', 'Git'))
+
+  for (const root of roots) {
+    const direct = win32.join(root, 'bin', 'bash.exe')
+    if (fileExists(direct)) return direct
+    const usr = win32.join(root, 'usr', 'bin', 'bash.exe')
+    if (fileExists(usr)) return usr
+  }
+
+  const dirs = envPathDirs(env)
+  // PATH 上的 git.exe：位于 <root>\cmd 或 <root>\bin → 推导 <root>\bin\bash.exe
+  for (const dir of dirs) {
+    if (!fileExists(win32.join(dir, 'git.exe'))) continue
+    const base = win32.basename(dir).toLowerCase()
+    if (base !== 'cmd' && base !== 'bin') continue
+    const root = win32.dirname(dir)
+    const bash = win32.join(root, 'bin', 'bash.exe')
+    if (fileExists(bash)) return bash
+  }
+  // PATH 上的 bash.exe 兜底（只接受 Git 安装内的形态，避免误选 WSL bash）
+  for (const dir of dirs) {
+    const bash = win32.join(dir, 'bash.exe')
+    if (!bash.toLowerCase().includes('\\git\\')) continue
+    if (fileExists(bash)) return bash
+  }
+  return null
+}
+
+export type AgentBashSource = 'bundled' | 'system' | 'none'
+
+export interface AgentBashResolution {
+  path: string | null
+  source: AgentBashSource
+  fallback: boolean
+}
+
+/**
+ * 解析 Agent bash 路径（Windows）：`bundled` 用内置 MinGit；`system` 优先系统 Git Bash，
+ * 找不到时回退内置（fallback=true）；两者都没有则 `{ path: null, source: 'none' }`。
+ */
+export function resolveAgentBashPath(
+  mode: AgentBashMode = 'bundled',
+  ctx: AppPathContext = {},
+  env: Record<string, string | undefined> = process.env,
+  fileExists: (p: string) => boolean = existsSync
+): AgentBashResolution {
+  const bundled = resolveBundledMingitShellInApp(ctx)?.path ?? null
+  if (mode === 'system') {
+    const system = resolveSystemGitBash(env, fileExists)
+    if (system) return { path: system, source: 'system', fallback: false }
+    if (bundled) return { path: bundled, source: 'bundled', fallback: true }
+    return { path: null, source: 'none', fallback: false }
+  }
+  if (bundled) return { path: bundled, source: 'bundled', fallback: false }
+  return { path: null, source: 'none', fallback: false }
+}
+
+/**
+ * 读取主进程透传的 bash 路径（agent 子进程侧用）。
  * 只接受真实存在的文件，避免把过期环境变量当成可用 shell。
  */
 export function resolveBundledBashFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {

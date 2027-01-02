@@ -501,6 +501,21 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['shell', 'zsh', 'bash', 'fish', 'zhongduan', 'zd', '终端', '命令行', '路径']
   },
   {
+    id: 'terminal.agentBash',
+    route: 'terminal',
+    groupKey: 'settingsV2.groups.workspaceTools',
+    routeTitleKey: 'settingsV2.nav.terminal',
+    titleKey: 'settingsV2.terminal.agentBashLabel',
+    descKey: 'settingsV2.terminal.agentBashDesc',
+    settingKey: 'agentBash',
+    control: 'select',
+    options: [
+      { value: 'bundled', labelKey: 'settingsV2.terminal.agentBashBundled' },
+      { value: 'system', labelKey: 'settingsV2.terminal.agentBashSystem' }
+    ],
+    keywords: ['agent', 'bash', 'shell', 'mingit', 'git', 'windows', 'gitbash', 'zhongduan', '终端', '内置', '系统']
+  },
+  {
     id: 'terminal.fontSize',
     route: 'terminal',
     groupKey: 'settingsV2.groups.workspaceTools',

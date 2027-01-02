@@ -3,8 +3,10 @@ import { dirname, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { WebContents } from 'electron'
 import { app } from 'electron'
-import type { BundledMingitPaths } from '../shared/shellPaths'
-import { bundledMingitShell, resolveBundledMingitInApp } from '../shared/shellPaths'
+import type { BundledMingitPaths, BundledMingitShell } from '../shared/shellPaths'
+import { bundledMingitShell, resolveBundledMingitInApp, resolveSystemGitBash } from '../shared/shellPaths'
+import { normalizeAgentBashMode, type AgentBashMode } from '../shared/agentBash'
+import { getStore } from './store'
 import { buildPtyEnv, resolvePtyShell } from './ptyShell'
 import { describePath, probePath, resolveNodePtyHelperPath } from './ptyHelperPath'
 
@@ -145,6 +147,23 @@ function resolveBundledGit(): BundledMingitPaths | null {
   }
 }
 
+/** 读取 Agent bash 偏好（settings.agentBash）；store 不可用时按默认 bundled。 */
+function readAgentBashMode(): AgentBashMode {
+  try {
+    const rawSettings = getStore().get('settings') as Record<string, unknown> | undefined
+    return normalizeAgentBashMode(rawSettings?.agentBash)
+  } catch {
+    return normalizeAgentBashMode(undefined)
+  }
+}
+
+/** 系统 Git Bash（仅 Windows 且偏好为 system 时探测）；找不到返回 null。 */
+function resolveSystemShell(mode: AgentBashMode): BundledMingitShell | null {
+  if (process.platform !== 'win32' || mode !== 'system') return null
+  const bash = resolveSystemGitBash(process.env, userShellFileExists)
+  return bash ? { path: bash, kind: 'bash' } : null
+}
+
 /** 用户自定义 shell 是否是个真实存在的文件（原实现的语义，保持逐字一致）。 */
 function userShellFileExists(target: string): boolean {
   try {
@@ -166,19 +185,35 @@ export function createPtyProcess(id: string, cwd: string, shellPath?: string, se
   // Same tab id re-created (e.g. restart) — make sure the old process dies.
   closePtyProcess(id)
 
-  // Windows：内置 Git Bash → PowerShell → cmd（见 ptyShell.resolvePtyShell）；
-  // POSIX：用户自定义 shell → $SHELL → /bin/zsh，参数恒为 ['-l']（与重构前一致）。
+  // Windows：用户自定义 shell →（偏好 system 时）系统 Git Bash → 内置 Git Bash → PowerShell → cmd
+  // （见 ptyShell.resolvePtyShell）；POSIX：用户自定义 shell → $SHELL → /bin/zsh，参数恒为 ['-l']。
   const bundledGit = resolveBundledGit()
+  const bundledShell = bundledGit ? bundledMingitShell(bundledGit) : null
+  const bashPreference = readAgentBashMode()
+  const systemShell = resolveSystemShell(bashPreference)
+  if (process.platform === 'win32' && bashPreference === 'system' && !systemShell && bundledShell) {
+    console.warn(
+      '[pty] 系统 Git Bash 未找到，已回退内置 MinGit bash (system Git Bash not found, falling back to bundled MinGit)'
+    )
+  }
   const choice = resolvePtyShell({
     platform: process.platform,
     userShell: shellPath,
-    bundledShell: bundledGit ? bundledMingitShell(bundledGit) : null,
+    bundledShell,
+    bashPreference,
+    systemShell,
     envShell: process.env.SHELL,
     systemRoot: process.env.SystemRoot,
     fileExists: userShellFileExists
   })
   const shell = choice.shell
-  const env = buildPtyEnv({ platform: process.platform, baseEnv: process.env, bundled: bundledGit })
+  const usingBundled = !(process.platform === 'win32' && bashPreference === 'system' && systemShell)
+  const env = buildPtyEnv({
+    platform: process.platform,
+    baseEnv: process.env,
+    bundled: bundledGit,
+    usingBundled
+  })
 
   let pty: NodePtyModule
   let proc: IPty

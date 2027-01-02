@@ -2113,6 +2113,11 @@
       "customShellLabel": "自定义 Shell 路径",
       "customShellDesc": "填写可执行文件的绝对路径。",
       "custom": "自定义",
+      "agentBashLabel": "Agent Shell",
+      "agentBashDesc": "Windows 上 Agent 的 bash 工具与内置终端默认使用哪个 Git Bash。",
+      "agentBashBundled": "内置 MinGit",
+      "agentBashSystem": "系统 Git Bash",
+      "agentBashFallbackHint": "未找到系统 Git Bash，已回退到内置 MinGit。",
       "fontSizeDesc": "终端字体大小（8–24）。"
     },
     "browser": {

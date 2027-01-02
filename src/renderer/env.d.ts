@@ -43,6 +43,12 @@ interface ElectronAPI {
   exists: (p: string) => Promise<boolean>
   /** 终端 shell 探测：把预设/自定义 shell 名字解析成绝对路径（Windows 裸命令名走 PATH），解析不到返回 null */
   resolveShellExecutable: (name: string) => Promise<string | null>
+  /** Agent bash 探测（Windows）：返回 { path, source, fallback } */
+  resolveAgentBash: (mode: import('@shared/agentBash').AgentBashMode) => Promise<{
+    path: string | null
+    source: 'bundled' | 'system' | 'none'
+    fallback: boolean
+  }>
   mkdir: (p: string) => Promise<void>
   rename: (oldPath: string, newPath: string) => Promise<void>
   deleteFile: (p: string) => Promise<void>

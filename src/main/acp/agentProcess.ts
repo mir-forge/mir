@@ -7,7 +7,9 @@
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { MIR_BUNDLED_BASH_ENV, resolveBundledMingitInApp } from '../../shared/shellPaths'
+import { MIR_BUNDLED_BASH_ENV, resolveAgentBashPath } from '../../shared/shellPaths'
+import { normalizeAgentBashMode } from '../../shared/agentBash'
+import { getStore } from '../store'
 import { terminateChildProcess } from '../processTree'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
@@ -139,11 +141,23 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
   // 只能由主进程解析好再传（pi 的 createBashToolDefinition({ shellPath }) 会用它）。
   if (process.platform === 'win32') {
     try {
-      const bundled = resolveBundledMingitInApp({
+      let mode = normalizeAgentBashMode(undefined)
+      try {
+        const rawSettings = getStore().get('settings') as Record<string, unknown> | undefined
+        mode = normalizeAgentBashMode(rawSettings?.agentBash)
+      } catch {
+        // store 不可用（单测 / 非 Electron 环境）时按默认 bundled
+      }
+      const resolved = resolveAgentBashPath(mode, {
         resourcesPath: process.resourcesPath,
         appPath: app.getAppPath()
       })
-      if (bundled?.bash) env[MIR_BUNDLED_BASH_ENV] = bundled.bash
+      if (resolved.path) env[MIR_BUNDLED_BASH_ENV] = resolved.path
+      if (resolved.fallback) {
+        console.warn(
+          '[agentProcess] 系统 Git Bash 未找到，已回退内置 MinGit bash (system Git Bash not found, falling back to bundled MinGit)'
+        )
+      }
     } catch {
       // app 不可用（单测 / 非 Electron 环境）时跳过：agent 侧会回退到 pi 自己的 Git Bash 探测
     }

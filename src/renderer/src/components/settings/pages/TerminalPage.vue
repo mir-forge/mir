@@ -61,6 +61,27 @@
       </SettingRow>
 
       <SettingRow
+        v-if="IS_WIN"
+        setting-id="terminal.agentBash"
+        :label="t('settingsV2.terminal.agentBashLabel')"
+        :description="t('settingsV2.terminal.agentBashDesc')"
+        :modified="settings.agentBash !== defaults.agentBash"
+        resettable
+        @reset="onAgentBashChange(defaults.agentBash)"
+      >
+        <div class="tm-agent-bash">
+          <SettingSegmented
+            :model-value="settings.agentBash"
+            :options="agentBashOptions"
+            @update:model-value="onAgentBashChange"
+          />
+          <div v-if="agentBashFallbackHint" class="tm-agent-bash-hint">
+            {{ t('settingsV2.terminal.agentBashFallbackHint') }}
+          </div>
+        </div>
+      </SettingRow>
+
+      <SettingRow
         setting-id="terminal.fontSize"
         :label="t('settings.terminalFontSize')"
         :description="t('settingsV2.terminal.fontSizeDesc')"
@@ -103,6 +124,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import type { AgentBashMode } from '@shared/agentBash'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../../../stores/settings'
 import SettingPage from '../ui/SettingPage.vue'
@@ -139,6 +161,31 @@ const SHELL_PRESETS: Array<{ id: Exclude<ShellPresetId, 'custom'>; path: string 
 const shellPlaceholder = IS_WIN ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/zsh'
 
 const availability = ref<Record<string, boolean>>({})
+
+const agentBashProbe = ref<{ path: string | null; source: 'bundled' | 'system' | 'none'; fallback: boolean } | null>(
+  null
+)
+
+const agentBashOptions = computed(() => [
+  { value: 'bundled' as AgentBashMode, label: t('settingsV2.terminal.agentBashBundled') },
+  { value: 'system' as AgentBashMode, label: t('settingsV2.terminal.agentBashSystem') }
+])
+
+const agentBashFallbackHint = computed(
+  () => IS_WIN && settings.value.agentBash === 'system' && agentBashProbe.value?.fallback === true
+)
+
+async function probeAgentBash(mode: AgentBashMode): Promise<void> {
+  try {
+    agentBashProbe.value = await window.electronAPI.resolveAgentBash(mode)
+  } catch {
+    agentBashProbe.value = null
+  }
+}
+
+function onAgentBashChange(mode: AgentBashMode) {
+  void settingsStore.update({ agentBash: mode }).then(() => probeAgentBash(mode))
+}
 
 const activePreset = computed<ShellPresetId>(() => {
   const cur = settings.value.terminalShell.trim()
@@ -206,6 +253,7 @@ onMounted(async () => {
   const next: Record<string, boolean> = {}
   for (const [path, ok] of results) next[path] = ok
   availability.value = next
+  if (IS_WIN) await probeAgentBash(settings.value.agentBash)
 })
 </script>
 
@@ -266,6 +314,19 @@ onMounted(async () => {
 
 .tm-dim {
   color: var(--text-secondary);
+}
+
+.tm-agent-bash {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.tm-agent-bash-hint {
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--text-warning);
 }
 
 .tm-stepper {

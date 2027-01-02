@@ -478,6 +478,251 @@ eq(
 )
 eq(shellPaths.resolveBundledBashFromEnv({}), null, 'resolveBundledBashFromEnv：没设环境变量 → null')
 
+console.log('— 7. Windows Agent Shell 选择：resolveSystemGitBash —')
+const winCase = (paths) => {
+  const set = new Set(paths.map((p) => String(p).toLowerCase()))
+  return (p) => set.has(String(p).toLowerCase())
+}
+eq(
+  shellPaths.resolveSystemGitBash(
+    { ProgramFiles: 'C:\\Program Files' },
+    winCase(['C:\\Program Files\\Git\\bin\\bash.exe'])
+  ),
+  'C:\\Program Files\\Git\\bin\\bash.exe',
+  'resolveSystemGitBash：ProgramFiles 命中 bin\\bash.exe'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { ProgramFiles: 'C:\\Program Files' },
+    winCase(['C:\\Program Files\\Git\\usr\\bin\\bash.exe'])
+  ),
+  'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+  'resolveSystemGitBash：ProgramFiles 回退 usr\\bin\\bash.exe'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+    winCase(['C:\\Program Files (x86)\\Git\\bin\\bash.exe'])
+  ),
+  'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+  'resolveSystemGitBash：ProgramFiles(x86) 命中'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' },
+    winCase(['C:\\Users\\u\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'])
+  ),
+  'C:\\Users\\u\\AppData\\Local\\Programs\\Git\\bin\\bash.exe',
+  'resolveSystemGitBash：LOCALAPPDATA\\Programs\\Git 命中'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { Path: 'C:\\Tools;C:\\Users\\u\\scoop\\apps\\git\\current\\cmd' },
+    winCase([
+      'C:\\Users\\u\\scoop\\apps\\git\\current\\cmd\\git.exe',
+      'C:\\Users\\u\\scoop\\apps\\git\\current\\bin\\bash.exe'
+    ])
+  ),
+  'C:\\Users\\u\\scoop\\apps\\git\\current\\bin\\bash.exe',
+  'resolveSystemGitBash：PATH 上 git.exe（cmd\\git.exe）→ 推导 <root>\\bin\\bash.exe（Path 键大小写不敏感）'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { PATH: 'C:\\Git\\bin;C:\\Windows\\System32' },
+    winCase(['C:\\Git\\bin\\bash.exe'])
+  ),
+  'C:\\Git\\bin\\bash.exe',
+  'resolveSystemGitBash：PATH 上 bash.exe 兜底（大写 PATH 也命中）'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { PATH: 'C:\\Windows\\System32;C:\\Windows' },
+    winCase(['C:\\Windows\\System32\\bash.exe'])
+  ),
+  null,
+  'resolveSystemGitBash：PATH 上的非 Git 目录 bash.exe（如 WSL）不被误选 → null'
+)
+eq(
+  shellPaths.resolveSystemGitBash(
+    { ProgramFiles: 'C:\\Program Files', LOCALAPPDATA: 'C:\\L' },
+    existsNo
+  ),
+  null,
+  'resolveSystemGitBash：全无 → null'
+)
+
+console.log('— 8. Windows Agent Shell 选择：resolveAgentBashPath —')
+const bundledBashPath = path.join(mingit, 'bin', 'bash.exe')
+eq(
+  shellPaths.resolveAgentBashPath('bundled', { resourcesPath: fakeResources }, {}, existsNo),
+  { path: bundledBashPath, source: 'bundled', fallback: false },
+  'resolveAgentBashPath：bundled → 内置 MinGit bash'
+)
+eq(
+  shellPaths.resolveAgentBashPath(
+    'system',
+    { resourcesPath: fakeResources },
+    { ProgramFiles: 'C:\\Program Files' },
+    winCase(['C:\\Program Files\\Git\\bin\\bash.exe'])
+  ),
+  { path: 'C:\\Program Files\\Git\\bin\\bash.exe', source: 'system', fallback: false },
+  'resolveAgentBashPath：system + 有系统 Git Bash → system'
+)
+eq(
+  shellPaths.resolveAgentBashPath('system', { resourcesPath: fakeResources }, {}, existsNo),
+  { path: bundledBashPath, source: 'bundled', fallback: true },
+  'resolveAgentBashPath：system + 无系统 Git Bash → 回退内置且 fallback=true'
+)
+eq(
+  shellPaths.resolveAgentBashPath('bundled', { resourcesPath: '/nope', appPath: '/nope' }, {}, existsNo),
+  { path: null, source: 'none', fallback: false },
+  'resolveAgentBashPath：两者皆无 → none'
+)
+eq(
+  shellPaths.resolveAgentBashPath('system', { resourcesPath: '/nope', appPath: '/nope' }, {}, existsNo),
+  { path: null, source: 'none', fallback: false },
+  'resolveAgentBashPath：system + 两者皆无 → none（不标 fallback）'
+)
+
+console.log('— 9. resolvePtyShell：bashPreference=system —')
+const systemBash = { path: 'C:\\Program Files\\Git\\bin\\bash.exe', kind: 'bash' }
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    bundledShell: bundledBash,
+    bashPreference: 'system',
+    systemShell: systemBash,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsYes
+  }),
+  { shell: systemBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'win32：bashPreference=system + systemShell → 系统 Git Bash（--login -i）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    bundledShell: bundledBash,
+    bashPreference: 'system',
+    systemShell: null,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsYes
+  }),
+  { shell: bundledBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'win32：bashPreference=system 但 systemShell=null → 回退内置 bash'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'C:\\Windows\\System32\\cmd.exe',
+    bundledShell: bundledBash,
+    bashPreference: 'system',
+    systemShell: systemBash,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsYes
+  }),
+  { shell: 'C:\\Windows\\System32\\cmd.exe', args: [], kind: 'user' },
+  'win32：用户自定义 shell 仍最高优先于 system bash'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    bundledShell: bundledBash,
+    bashPreference: 'bundled',
+    systemShell: systemBash,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsYes
+  }),
+  { shell: bundledBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'win32：bashPreference=bundled 时忽略 systemShell → 内置 bash（默认行为不变）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'darwin',
+    envShell: '/bin/zsh',
+    bundledShell: bundledBash,
+    bashPreference: 'system',
+    systemShell: systemBash,
+    fileExists: existsYes
+  }),
+  { shell: '/bin/zsh', args: ['-l'], kind: 'posix' },
+  'POSIX：bashPreference / systemShell 完全被忽略（行为零变化）'
+)
+
+console.log('— 10. buildPtyEnv：usingBundled=false（系统 bash 生效） —')
+const winEnvSystem = ptyShell.buildPtyEnv({
+  platform: 'win32',
+  baseEnv: { Path: 'C:\\Windows\\System32' },
+  bundled: {
+    root: 'C:\\MIR\\resources\\mingit',
+    present: true,
+    bash: 'C:\\MIR\\resources\\mingit\\bin\\bash.exe',
+    sh: null,
+    git: 'C:\\MIR\\resources\\mingit\\cmd\\git.exe',
+    cmdDir: 'C:\\MIR\\resources\\mingit\\cmd',
+    usrBin: 'C:\\MIR\\resources\\mingit\\usr\\bin',
+    ucrtBin: 'C:\\MIR\\resources\\mingit\\ucrt64\\bin'
+  },
+  usingBundled: false
+})
+eq(
+  [winEnvSystem.MSYSTEM, winEnvSystem.CHERE_INVOKING, winEnvSystem.Path, winEnvSystem.TERM],
+  [undefined, undefined, 'C:\\Windows\\System32', 'xterm-256color'],
+  'win32 系统 bash 生效：不注入 MSYSTEM / CHERE_INVOKING / 不改 PATH，仍补 TERM'
+)
+eq(
+  winEnv.MSYSTEM,
+  'UCRT64',
+  'win32 未传 usingBundled 时行为不变（仍注入 MSYSTEM）'
+)
+
+console.log('— 11. 源码级接线断言（防止只改纯函数没接线） —')
+const readSrc = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+eq(
+  readSrc('src/main/acp/agentProcess.ts').includes('agentBash') &&
+    readSrc('src/main/acp/agentProcess.ts').includes('resolveAgentBashPath'),
+  true,
+  'agentProcess.ts win32 分支读取 settings.agentBash 并调用 resolveAgentBashPath'
+)
+eq(
+  readSrc('src/main/pty.ts').includes('agentBash') && readSrc('src/main/pty.ts').includes('bashPreference'),
+  true,
+  'pty.ts 读取 settings.agentBash 并把 bashPreference 传给 resolvePtyShell'
+)
+eq(
+  readSrc('src/renderer/src/settings/registry.ts').includes("id: 'terminal.agentBash'"),
+  true,
+  'settings registry 含 terminal.agentBash'
+)
+eq(
+  /workspace[\s\S]*?'agentBash'[\s\S]*?gitExecutable/.test(
+    readSrc('src/renderer/src/components/settings/pages/SystemPage.vue')
+  ),
+  true,
+  'SystemPage.vue workspace 重置域包含 agentBash'
+)
+for (const locale of ['zh-CN', 'en']) {
+  const json = JSON.parse(readSrc(`src/renderer/src/i18n/locales/${locale}.json`))
+  eq(
+    [
+      'agentBashLabel',
+      'agentBashDesc',
+      'agentBashBundled',
+      'agentBashSystem',
+      'agentBashFallbackHint'
+    ].every((k) => typeof json.settingsV2?.terminal?.[k] === 'string'),
+    true,
+    `${locale}.json settingsV2.terminal 含 5 个 agentBash* key`
+  )
+}
+eq(
+  readSrc('src/renderer/src/components/settings/pages/TerminalPage.vue').includes('v-if="IS_WIN"') &&
+    readSrc('src/renderer/src/components/settings/pages/TerminalPage.vue').includes(
+      'agentBashFallbackHint'
+    ),
+  true,
+  'TerminalPage.vue Agent Shell 行仅 Windows 显示且含 fallback 提示'
+)
+
 fs.rmSync(tmpDir, { recursive: true, force: true })
 
 console.log('')

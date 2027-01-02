@@ -11,6 +11,7 @@
  */
 import * as fs from 'node:fs'
 import { win32 } from 'node:path'
+import type { AgentBashMode } from '../shared/agentBash'
 import type { BundledMingitPaths, BundledMingitShell } from '../shared/shellPaths'
 
 export type PtyShellKind = 'user' | 'bash' | 'powershell' | 'cmd' | 'posix'
@@ -27,6 +28,10 @@ export interface ResolvePtyShellInput {
   userShell?: string
   /** 内置 git（MinGit + 接枝 bash）的 bash / sh（缺包时为 null） */
   bundledShell?: BundledMingitShell | null
+  /** Windows Agent bash 偏好（settings.agentBash）：system 优先系统 Git Bash，找不到再回退内置 */
+  bashPreference?: AgentBashMode
+  /** 系统 Git Bash 路径（缺省 / 找不到时为 null） */
+  systemShell?: BundledMingitShell | null
   /** POSIX 默认 shell：process.env.SHELL */
   envShell?: string
   /** Windows 系统根（process.env.SystemRoot），用于定位 powershell.exe */
@@ -143,6 +148,9 @@ export function resolvePtyShell(input: ResolvePtyShellInput): PtyShellChoice {
     }
   }
   if (input.platform === 'win32') {
+    if (input.bashPreference === 'system' && input.systemShell?.path) {
+      return { shell: input.systemShell.path, args: ['--login', '-i'], kind: 'bash' }
+    }
     if (input.bundledShell?.path) {
       return { shell: input.bundledShell.path, args: ['--login', '-i'], kind: 'bash' }
     }
@@ -158,6 +166,8 @@ export interface BuildPtyEnvInput {
   baseEnv: NodeJS.ProcessEnv
   /** 内置 git（MinGit + 接枝 bash）路径（缺包时为 null） */
   bundled?: BundledMingitPaths | null
+  /** 实际生效的 bash 是否为内置 MinGit；缺省 true（向后兼容）。选系统 bash 时传 false */
+  usingBundled?: boolean
 }
 
 function pathKeyOf(env: Record<string, string>): string {
@@ -199,7 +209,7 @@ export function buildPtyEnv(input: BuildPtyEnvInput): Record<string, string> {
   if (!env.TERM) env.TERM = 'xterm-256color'
 
   const bundled = input.bundled
-  if (bundled?.present) {
+  if (bundled?.present && input.usingBundled !== false) {
     // 这一版 Git for Windows（MinGit/PortableGit 同源）的 MINGW 前缀是 ucrt64（/etc/msystem.d/UCRT64）。
     // 不指定 MSYSTEM 时 /etc/msystem 会默认成 MSYS，/etc/profile 就不会把 /ucrt64/bin 放进 PATH。
     if (!env.MSYSTEM) env.MSYSTEM = 'UCRT64'
