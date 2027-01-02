@@ -138,7 +138,7 @@
  * 历史版本快照/预览/恢复/删除，route `extensions.userscripts`，注册于
  * `components/settings/modules/userscripts.ts`）。
  *
- * 本组件现在是**唯一**回退路径：仅当 `mir.settings.phase2.userscripts === '0'` 时，
+ * 本组件保留作历史实现（已退役回退开关）；
  * `extensions.userscripts` 这条 route 会渲染它。旧 `PluginManager` 里的 userscripts tab
  * 已彻底删除（无条件，与 flag 无关），因此不会再从插件页进入本组件。
  * 请不要在它上面继续加功能：新需求请改 UserscriptsPage.vue。

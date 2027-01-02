@@ -683,12 +683,8 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
       '项目记忆'
     ]
   },
-  // [Phase2-A] append below
-  //
-  // 以下条目对应工作流 A 新页面里真实存在的 `data-setting-id`（严格一一对应，
+  // 以下条目对应各设置页里真实存在的 `data-setting-id`（严格一一对应，
   // 搜索结果点击后能 scrollIntoView + 脉冲高亮）。id 命名规则：`<route>.<锚点>`。
-  // 注意：这些锚点只在 phase2 flag（mir.settings.phase2.ai）开启时存在；
-  // flag 关闭回退旧组件时，页面里没有同名锚点，点击只会跳到对应 route 首页。
 
   // ── AI 模型与接口（ai.models，Master-Detail）──
   {
@@ -702,6 +698,36 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['config', 'path', 'file', 'harness', 'peizhi', 'pz', 'wenjian', '配置', '路径', '配置文件', '存储']
   },
   {
+    id: 'ai.models.defaultModel',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.defaultModel',
+    descKey: 'settingsV2.ai.models.defaultModelHint',
+    control: 'link',
+    keywords: ['default', 'model', 'moxing', 'mx', 'moren', 'mr', '默认', '模型', '默认模型']
+  },
+  {
+    id: 'ai.models.providerName',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.name',
+    descKey: 'settingsV2.ai.models.nameHint',
+    control: 'link',
+    keywords: ['provider', 'name', 'fuwushang', 'fws', 'mingzi', 'mz', '供应商', '名称', '显示名']
+  },
+  {
+    id: 'ai.models.providerType',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.type',
+    descKey: 'settingsV2.ai.models.typeHint',
+    control: 'link',
+    keywords: ['provider', 'type', 'protocol', 'openai', 'anthropic', 'google', 'ollama', 'leixing', 'lx', 'xieyi', '供应商', '类型', '协议']
+  },
+  {
     id: 'ai.models.apiBase',
     route: 'ai.models',
     groupKey: 'settingsV2.groups.aiEngine',
@@ -710,16 +736,6 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     descKey: 'settingsV2.ai.models.apiBaseHint',
     control: 'link',
     keywords: ['endpoint', 'baseurl', 'base', 'url', 'api', 'jiekou', 'jk', 'dizhi', '接口', '地址', '端点']
-  },
-  {
-    id: 'ai.models.preset',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.preset',
-    descKey: 'settingsV2.ai.models.presetHint',
-    control: 'link',
-    keywords: ['preset', 'provider', 'deepseek', 'openai', 'moonshot', 'kimi', 'zhipu', 'glm', 'dashscope', 'siliconflow', 'openrouter', 'ollama', 'yushe', 'ys', 'fuwushang', '预设', '服务商', '厂商']
   },
   {
     id: 'ai.models.apiKey',
@@ -732,14 +748,34 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     keywords: ['key', 'apikey', 'token', 'secret', 'miyao', 'my', 'lingpai', '密钥', '令牌', '鉴权']
   },
   {
-    id: 'ai.models.defaultModel',
+    id: 'ai.models.showPrefix',
     route: 'ai.models',
     groupKey: 'settingsV2.groups.aiEngine',
     routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.defaultModel',
-    descKey: 'settingsV2.ai.models.defaultModelHint',
+    titleKey: 'settingsV2.ai.models.showPrefix',
+    descKey: 'settingsV2.ai.models.showPrefixHint',
     control: 'link',
-    keywords: ['default', 'model', 'moxing', 'mx', 'moren', 'mr', '默认', '模型', '默认模型']
+    keywords: ['prefix', 'provider', 'name', 'qianzhui', 'qz', '前缀', '供应商', '显示名']
+  },
+  {
+    id: 'ai.models.envOverrides',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.envOverrides',
+    descKey: 'settingsV2.ai.models.envOverrideNote',
+    control: 'link',
+    keywords: ['env', 'environment', 'override', 'huanjingbianliang', 'hjbl', '环境变量', '覆盖']
+  },
+  {
+    id: 'ai.models.test',
+    route: 'ai.models',
+    groupKey: 'settingsV2.groups.aiEngine',
+    routeTitleKey: 'settingsV2.nav.aiModels',
+    titleKey: 'settingsV2.ai.models.testConnection',
+    descKey: 'settingsV2.ai.models.testDesc',
+    control: 'link',
+    keywords: ['test', 'ping', 'latency', 'connect', 'ceshi', 'cs', 'yanshi', '延迟', '测试', '连通性', '测延迟']
   },
   {
     id: 'ai.models.list',
@@ -750,76 +786,6 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     descKey: 'settingsV2.ai.models.listHint',
     control: 'link',
     keywords: ['models', 'list', 'fetch', 'discover', 'moxing', 'lb', 'liebiao', '模型列表', '拉取', '发现模型']
-  },
-  {
-    id: 'ai.models.modelId',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.id',
-    descKey: 'settingsV2.ai.models.idHint',
-    control: 'link',
-    keywords: ['model', 'id', 'name', 'moxing', 'mx', 'biaoshi', '模型', '标识', '名称']
-  },
-  {
-    id: 'ai.models.reasoningEffort',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.reasoningEffort',
-    descKey: 'settingsV2.ai.models.reasoningEffortHint',
-    control: 'link',
-    keywords: ['reasoning', 'effort', 'thinking', 'max', 'high', 'tuili', 'tl', '推理', '思考', '强度']
-  },
-  {
-    id: 'ai.models.contextWindow',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.contextWindow',
-    descKey: 'settingsV2.ai.models.contextWindowHint',
-    control: 'link',
-    keywords: ['context', 'window', 'tokens', 'shangxiawen', 'sxw', 'chuangkou', '上下文', '窗口', '上下文长度']
-  },
-  {
-    id: 'ai.models.maxTokens',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.maxTokens',
-    descKey: 'settingsV2.ai.models.maxTokensHint',
-    control: 'link',
-    keywords: ['max', 'tokens', 'output', 'shuchu', 'sc', '最大输出', '输出长度']
-  },
-  {
-    id: 'ai.models.supportsImages',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.supportsImages',
-    descKey: 'settingsV2.ai.models.supportsImagesHint',
-    control: 'link',
-    keywords: ['image', 'vision', 'multimodal', 'tupian', 'tp', 'shijue', '图片', '视觉', '多模态']
-  },
-  {
-    id: 'ai.models.overrideApiBase',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.overrideApiBase',
-    descKey: 'settingsV2.ai.models.overrideHint',
-    control: 'link',
-    keywords: ['override', 'endpoint', 'per-model', 'duli', 'dl', '独立接口', '覆盖', '单独配置']
-  },
-  {
-    id: 'ai.models.test',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.testConnection',
-    descKey: 'settingsV2.ai.models.testHint',
-    control: 'link',
-    keywords: ['test', 'ping', 'latency', 'connect', 'ceshi', 'cs', 'yanshi', '延迟', '测试', '连通性', '测延迟']
   },
   {
     id: 'ai.models.maxTurns',
@@ -1139,36 +1105,6 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
 
   // ── 补充锚点：补齐搜索覆盖，保证**所有**页面 data-setting-id 都能被搜索命中──
   // （清单由 `scripts/` 对拍脚本生成：registry ∩ 页面锚点 = 页面锚点全集）
-  {
-    id: 'ai.models.modelName',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.name',
-    descKey: 'settingsV2.ai.models.nameHint',
-    control: 'link',
-    keywords: ['name', 'display', 'alias', 'mingzi', 'mz', 'xianshiming', '名字', '名称', '显示名']
-  },
-  {
-    id: 'ai.models.overrideApiKey',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.overrideApiKey',
-    descKey: 'settingsV2.ai.models.overrideHint',
-    control: 'link',
-    keywords: ['key', 'apikey', 'override', 'per-model', 'duli', 'dl', '独立', '覆盖', '密钥']
-  },
-  {
-    id: 'ai.models.removeModel',
-    route: 'ai.models',
-    groupKey: 'settingsV2.groups.aiEngine',
-    routeTitleKey: 'settingsV2.nav.aiModels',
-    titleKey: 'settingsV2.ai.models.removeModel',
-    descKey: 'settingsV2.ai.models.keepOne',
-    control: 'link',
-    keywords: ['remove', 'delete', 'model', 'shanchu', 'sc', '删除', '移除', '模型']
-  },
   {
     id: 'ai.mcp.removeServer',
     route: 'ai.mcp',

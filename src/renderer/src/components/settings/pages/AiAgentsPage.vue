@@ -526,7 +526,7 @@ import {
   type AcpRegistryAgent,
   type AgentProbeResult
 } from '@shared/acp'
-import { harnessModelLabel, type HarnessConfigSnapshot } from '@shared/harness'
+import { harnessModelLabel, normalizeHarnessReasoningEffort, type HarnessConfigSnapshot } from '@shared/harness'
 import { agentStatusColorVars, agentStatusTone } from '@shared/statusColors'
 import { useUIStore } from '../../../stores/ui'
 import { useAcpStore } from '../../../stores/acp'
@@ -623,24 +623,35 @@ const harnessError = ref('')
 
 const harnessConfig = computed(() => harnessSnapshot.value?.config ?? null)
 
-const harnessCurrentModel = computed(() => {
+const harnessCurrent = computed(() => {
   const cfg = harnessConfig.value
   if (!cfg) return null
-  return cfg.models.find((item) => item.id === cfg.model) ?? cfg.models[0] ?? null
+  const provider =
+    cfg.providers.find((item) => item.id === cfg.defaultModel.providerId) ??
+    cfg.providers.find((item) => item.enabled) ??
+    cfg.providers[0]
+  if (!provider) return null
+  const model =
+    provider.models.find((item) => item.id === cfg.defaultModel.modelId) ?? provider.models[0]
+  if (!model) return null
+  return { provider, model }
 })
+
+const harnessCurrentModel = computed(() => harnessCurrent.value?.model ?? null)
 
 const harnessModelText = computed(() => {
   if (harnessError.value) return t('settingsV2.ai.agents.builtinUnavailable')
   if (!harnessConfig.value) return t('settingsV2.ai.agents.builtinLoading')
-  const model = harnessCurrentModel.value
-  if (!model) return t('settingsV2.ai.agents.builtinModelUnset')
-  return harnessModelLabel(model)
+  const current = harnessCurrent.value
+  if (!current) return t('settingsV2.ai.agents.builtinModelUnset')
+  return harnessModelLabel(current.model, current.provider)
 })
 
 const harnessEffortText = computed(() => {
   const model = harnessCurrentModel.value
   if (!model) return '—'
-  return model.reasoningEffort === 'high' ? 'High' : 'Max'
+  const level = normalizeHarnessReasoningEffort(model.reasoningEffort)
+  return level.charAt(0).toUpperCase() + level.slice(1)
 })
 
 const harnessModeText = computed(() => {

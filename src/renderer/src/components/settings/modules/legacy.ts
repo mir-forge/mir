@@ -5,18 +5,15 @@
  * 包装成一个个自包含的模块组件，行为（标题、副标题、面包屑、宽度、compact、
  * 旧组件 props）与重构前逐字一致。
  *
- * 工作流 A / B / C 落地新页面后，只需在 modules/{ai,userscripts,remote}.ts
- * 注册新组件，index.ts 会按 phase2 flag 切换；这里保持不动作为永久回退路径。
+ * 仍走 legacy 包装的仅有 ai.usage、extensions.plugins、system.resources；
+ * 其余页面在 modules/index.ts 直接注册为唯一实现。
  */
 import { defineComponent, h, type Component, type VNode } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUIStore, type SettingsRoute } from '../../../stores/ui'
 import SettingPage from '../ui/SettingPage.vue'
-import AcpSettingsSection from '../../AcpSettingsSection.vue'
 import TokenStatsSection from '../../TokenStatsSection.vue'
 import PluginManager from '../../PluginManager.vue'
-import UserscriptsSettingsSection from '../../UserscriptsSettingsSection.vue'
-import RemoteSettingsSection from '../../RemoteSettingsSection.vue'
 import SystemResourcesPage from '../pages/SystemResourcesPage.vue'
 
 interface LegacyPageModuleOptions {
@@ -56,33 +53,6 @@ function legacyPageModule(opts: LegacyPageModuleOptions): Component {
 
 /* ── AI & Engine ─────────────────────────────────────────────────────────── */
 
-export const LegacyAiModelsModule = legacyPageModule({
-  route: 'ai.models',
-  titleKey: 'settingsV2.nav.aiModels',
-  subtitleKey: 'settingsV2.registry.aiModelsDesc',
-  groupKey: 'settingsV2.groups.aiEngine',
-  routeTitleKey: 'settingsV2.nav.aiModels',
-  render: () => h(AcpSettingsSection, { initialSubTab: 'harness' })
-})
-
-export const LegacyAiAgentsModule = legacyPageModule({
-  route: 'ai.agents',
-  titleKey: 'settingsV2.nav.aiAgents',
-  subtitleKey: 'settingsV2.registry.aiAgentsDesc',
-  groupKey: 'settingsV2.groups.aiEngine',
-  routeTitleKey: 'settingsV2.nav.aiAgents',
-  render: () => h(AcpSettingsSection, { initialSubTab: 'agents' })
-})
-
-export const LegacyAiMcpModule = legacyPageModule({
-  route: 'ai.mcp',
-  titleKey: 'settingsV2.nav.aiMcp',
-  subtitleKey: 'settingsV2.registry.aiMcpDesc',
-  groupKey: 'settingsV2.groups.aiEngine',
-  routeTitleKey: 'settingsV2.nav.aiMcp',
-  render: () => h(AcpSettingsSection, { initialSubTab: 'mcp' })
-})
-
 export const LegacyAiUsageModule = legacyPageModule({
   route: 'ai.usage',
   titleKey: 'settingsV2.nav.aiUsage',
@@ -110,25 +80,7 @@ export const LegacyPluginsModule = defineComponent({
   }
 })
 
-export const LegacyUserscriptsModule = legacyPageModule({
-  route: 'extensions.userscripts',
-  titleKey: 'settingsV2.nav.userscripts',
-  subtitleKey: 'settingsV2.registry.userscriptsDesc',
-  groupKey: 'settingsV2.groups.extensions',
-  routeTitleKey: 'settingsV2.nav.userscripts',
-  render: () => h(UserscriptsSettingsSection)
-})
-
 /* ── Connect & Automation ────────────────────────────────────────────────── */
-
-export const LegacyRemoteModule = legacyPageModule({
-  route: 'connect.remote',
-  titleKey: 'settingsV2.nav.remote',
-  subtitleKey: 'settingsV2.registry.remoteDesc',
-  groupKey: 'settingsV2.groups.connect',
-  routeTitleKey: 'settingsV2.nav.remote',
-  render: () => h(RemoteSettingsSection)
-})
 
 /* ── System & Data ─────────────────────────────────────────────────────── */
 

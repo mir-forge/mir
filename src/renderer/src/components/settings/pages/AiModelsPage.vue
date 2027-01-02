@@ -3,7 +3,7 @@
     :title="t('settingsV2.nav.aiModels')"
     :subtitle="t('settingsV2.ai.models.subtitle')"
     :breadcrumbs="breadcrumbs"
-    width="standard"
+    width="wide"
     :compact="compact"
     setting-id="ai.models"
   >
@@ -14,16 +14,11 @@
         :label="t('settingsV2.ai.common.saved')"
         size="sm"
       />
-      <button
-        class="ai-btn"
-        type="button"
-        :disabled="loading || saving"
-        @click="reload"
-      >
+      <button class="am-btn" type="button" :disabled="loading || saving" @click="reload">
         {{ t('settingsV2.ai.common.reload') }}
       </button>
       <button
-        class="ai-btn ai-btn-primary"
+        class="am-btn am-btn-primary"
         type="button"
         :disabled="loading || saving || !snapshot"
         @click="save"
@@ -32,13 +27,13 @@
       </button>
     </template>
 
-    <p v-if="loading && !snapshot" class="ai-hint">{{ t('settingsV2.ai.models.loading') }}</p>
-    <div v-if="loadError" class="ai-error">{{ loadError }}</div>
-    <div v-if="saveError" class="ai-error">{{ saveError }}</div>
-    <div v-if="saved" class="ai-success">{{ t('settingsV2.ai.models.savedHint') }}</div>
+    <p v-if="loading && !snapshot" class="am-hint">{{ t('settingsV2.ai.models.loading') }}</p>
+    <div v-if="loadError" class="am-error">{{ loadError }}</div>
+    <div v-if="saveError" class="am-error">{{ saveError }}</div>
+    <div v-if="saved" class="am-success">{{ t('settingsV2.ai.models.savedHint') }}</div>
 
     <template v-if="snapshot">
-      <!-- 配置文件位置 / 环境变量覆盖 / 解析错误 ------------------------------ -->
+      <!-- 配置文件位置 / 解析错误 ---------------------------------------------- -->
       <SettingSection :title="t('settingsV2.ai.models.metaSection')">
         <SettingRow
           setting-id="ai.models.configPath"
@@ -46,24 +41,13 @@
           :description="t('settingsV2.ai.models.configPathHint')"
           vertical
         >
-          <div class="ai-inline">
-            <code class="ai-path" :title="configPath">
+          <div class="am-inline">
+            <code class="am-path" :title="configPath">
               {{ configPath || t('settingsV2.ai.models.configPathUnknown') }}
             </code>
-            <span class="ai-tag" :class="{ 'is-warning': !snapshot.exists }">
+            <span class="am-tag" :class="{ 'is-warning': !snapshot.exists }">
               {{ snapshot.exists ? t('settingsV2.ai.models.configExists') : t('settingsV2.ai.models.configMissing') }}
             </span>
-          </div>
-        </SettingRow>
-
-        <SettingRow
-          v-if="envOverrides.length > 0"
-          :label="t('settingsV2.ai.models.envOverrides')"
-          :description="t('settingsV2.ai.models.envOverridesHint')"
-          vertical
-        >
-          <div class="ai-chips">
-            <code v-for="name in envOverrides" :key="name" class="ai-tag is-warning">{{ name }}</code>
           </div>
         </SettingRow>
 
@@ -72,341 +56,331 @@
           :label="t('settingsV2.ai.models.parseError')"
           vertical
         >
-          <div class="ai-error">{{ configError }}</div>
+          <div class="am-error">{{ configError }}</div>
         </SettingRow>
       </SettingSection>
 
-      <!-- 接口与默认模型 -------------------------------------------------------- -->
-      <SettingSection :title="t('settingsV2.ai.models.endpointSection')">
-        <SettingRow
-          setting-id="ai.models.apiBase"
-          :label="t('settingsV2.ai.models.apiBase')"
-          :description="t('settingsV2.ai.models.apiBaseHint')"
-          vertical
-        >
-          <input
-            ref="apiBaseInput"
-            v-model="draft.apiBase"
-            class="ai-input ai-mono"
-            type="text"
-            spellcheck="false"
-            :placeholder="t('settingsV2.ai.models.apiBasePlaceholder')"
-            @blur="onEndpointBlur"
-          />
-        </SettingRow>
-
-        <SettingRow
-          setting-id="ai.models.preset"
-          :label="t('settingsV2.ai.models.preset')"
-          :description="t('settingsV2.ai.models.presetHint')"
-          vertical
-        >
-          <div class="ai-chips">
-            <button
-              v-for="preset in PROVIDER_PRESETS"
-              :key="preset.id"
-              type="button"
-              class="ai-chip"
-              :class="{ 'is-active': activePresetId === preset.id }"
-              @click="applyPreset(preset)"
-            >
-              {{ t(preset.labelKey) }}
-            </button>
-            <button
-              v-if="activePreset?.consoleUrl"
-              type="button"
-              class="ai-link"
-              @click="openConsole(activePreset.consoleUrl)"
-            >
-              {{ t('settingsV2.ai.models.presetConsole') }}
-            </button>
-          </div>
-          <p v-if="activePreset?.hintKey" class="ai-hint">{{ t(activePreset.hintKey) }}</p>
-        </SettingRow>
-
-        <SettingRow
-          setting-id="ai.models.apiKey"
-          :label="t('settingsV2.ai.models.apiKey')"
-          :description="t('settingsV2.ai.models.apiKeyHint')"
-          vertical
-        >
-          <SettingSecretInput
-            v-model="draft.apiKey"
-            :placeholder="activePreset?.keyPlaceholder ?? 'sk-...'"
-            @blur="onEndpointBlur"
-          />
-        </SettingRow>
-
+      <!-- 顶部：默认模型（分组下拉，值为复合键 providerId::modelId） ------------ -->
+      <SettingSection>
         <SettingRow
           setting-id="ai.models.defaultModel"
           :label="t('settingsV2.ai.models.defaultModel')"
           :description="t('settingsV2.ai.models.defaultModelHint')"
-          hug
-          :vertical="compact"
+          vertical
         >
-          <select v-model="draft.model" class="ai-select">
-            <option v-for="option in selectOptions" :key="option.id" :value="option.id">
-              {{ option.label }}
-            </option>
+          <select v-model="draft.defaultModelKey" class="am-select" :aria-label="t('settingsV2.ai.models.defaultModel')">
+            <optgroup
+              v-for="group in defaultGroups"
+              :key="group.providerId"
+              :label="group.label"
+            >
+              <option v-if="group.options.length === 0" value="" disabled>
+                {{ t('settingsV2.ai.models.noModelsOption') }}
+              </option>
+              <option v-for="option in group.options" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </optgroup>
           </select>
         </SettingRow>
       </SettingSection>
 
-      <!-- 模型列表（点条目就地展开编辑） ----------------------------------------- -->
-      <SettingSection
-        setting-id="ai.models.list"
-        :title="t('settingsV2.ai.models.listSection')"
-        :subtitle="t('settingsV2.ai.models.listHint')"
-      >
-        <template #actions>
-          <button
-            class="ai-btn ai-btn-sm"
-            type="button"
-            :disabled="fetchingModels || loading || saving || !draft.apiBase.trim()"
-            :title="t('settingsV2.ai.models.fetchHint')"
-            @click="fetchModels()"
-          >
-            {{ fetchingModels ? t('settingsV2.ai.models.fetching') : t('settingsV2.ai.models.fetch') }}
-          </button>
-          <button class="ai-btn ai-btn-sm" type="button" @click="addModel">
-            {{ t('settingsV2.ai.models.add') }}
-          </button>
-        </template>
-
-        <!-- 空列表态：给明确的新建 / 拉取 CTA，而不是一行灰字 -->
-        <div v-if="draft.models.length === 0 && !loading" class="ai-empty-block">
-          <p class="ai-empty-text">{{ t('settingsV2.ai.models.empty') }}</p>
-          <div class="ai-empty-actions">
-            <button class="ai-btn" type="button" @click="addModel">
-              {{ t('settingsV2.ai.models.add') }}
-            </button>
-            <button
-              class="ai-btn"
-              type="button"
-              :disabled="fetchingModels || loading || saving || !draft.apiBase.trim()"
-              @click="fetchModels()"
+      <div class="am-layout">
+        <!-- 左：供应商列表 ------------------------------------------------------ -->
+        <aside class="am-side">
+          <div class="am-side-head">
+            <span>{{ t('settingsV2.ai.models.providersSection') }}</span>
+            <span class="am-schema">schemaVersion {{ snapshot.config.schemaVersion }}</span>
+          </div>
+          <div class="am-plist">
+            <div
+              v-for="provider in draft.providers"
+              :key="provider.uid"
+              class="am-pitem"
+              :class="{ active: provider.uid === selectedUid }"
+              role="button"
+              tabindex="0"
+              @click="selectProvider(provider.uid)"
+              @keydown.enter="selectProvider(provider.uid)"
             >
-              {{ fetchingModels ? t('settingsV2.ai.models.fetching') : t('settingsV2.ai.models.fetch') }}
+              <div class="am-pitem-top">
+                <span class="am-dot" :class="{ on: provider.enabled }" />
+                <span class="am-pname">{{ provider.name.trim() || t('settingsV2.ai.models.untitledProvider') }}</span>
+                <span @click.stop>
+                  <SettingSwitch
+                    :model-value="provider.enabled"
+                    :aria-label="t('settingsV2.ai.models.enabledProvider')"
+                    @update:model-value="(v) => (provider.enabled = v)"
+                  />
+                </span>
+              </div>
+              <div class="am-pitem-sub">
+                {{ provider.type }} · {{ t('settingsV2.ai.models.providerModelCount', { count: provider.models.filter((m) => m.id.trim()).length }) }}{{ provider.typeManual ? ' · ' + t('settingsV2.ai.models.typeManualShort') : '' }}
+              </div>
+              <div v-if="providerFlags(provider).length" class="am-pitem-flag">
+                {{ providerFlags(provider).join(' · ') }}
+              </div>
+            </div>
+          </div>
+          <div class="am-side-foot">
+            <button class="am-btn" type="button" @click="addProvider">
+              {{ t('settingsV2.ai.models.addProvider') }}
             </button>
           </div>
-        </div>
+        </aside>
 
-        <div v-else class="ai-list">
-          <SettingAccordionItem
-            v-for="row in draft.models"
-            :key="row.uid"
-            :expanded="expandedUid === row.uid"
-            :active="expandedUid === row.uid"
-            @toggle="toggleRow(row)"
-          >
-            <template #summary>
-              <span class="ai-list-main">
-                <span class="ai-list-title">
-                  {{ row.name.trim() || row.id.trim() || t('settingsV2.ai.models.untitled') }}
-                </span>
-                <span class="ai-list-sub">
-                  {{ providerLabel(row) }} · {{ row.id.trim() || t('settingsV2.ai.models.idEmpty') }}
-                </span>
-              </span>
-              <span class="ai-list-badges">
-                <span v-if="isDefaultModel(row)" class="ai-badge is-accent">
-                  {{ t('settingsV2.ai.models.badgeDefault') }}
-                </span>
-                <span v-if="row.supportsImages" class="ai-badge">
-                  {{ t('settingsV2.ai.models.badgeImages') }}
-                </span>
-                <span v-if="row.apiBase.trim()" class="ai-badge">
-                  {{ t('settingsV2.ai.models.badgeOverride') }}
-                </span>
-              </span>
-            </template>
-
-            <!-- 就地展开的模型参数（原右列全部字段，一个不少） -->
-            <SettingRow
-              setting-id="ai.models.modelId"
-              :label="t('settingsV2.ai.models.id')"
-              :description="t('settingsV2.ai.models.idHint')"
-              vertical
+        <!-- 右：当前供应商详情 -------------------------------------------------- -->
+        <main class="am-detail">
+          <template v-if="currentProvider">
+            <SettingSection
+              :title="t('settingsV2.ai.models.providerSection')"
+              :subtitle="t('settingsV2.ai.models.providerHint')"
             >
-              <input
-                v-model="row.id"
-                class="ai-input ai-mono"
-                type="text"
-                spellcheck="false"
-                :placeholder="t('settingsV2.ai.models.idPlaceholder')"
-                @change="onModelIdChange(row)"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.modelName"
-              :label="t('settingsV2.ai.models.name')"
-              :description="t('settingsV2.ai.models.nameHint')"
-              vertical
-            >
-              <input
-                v-model="row.name"
-                class="ai-input"
-                type="text"
-                :placeholder="t('settingsV2.ai.models.namePlaceholder')"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.reasoningEffort"
-              :label="t('settingsV2.ai.models.reasoningEffort')"
-              :description="t('settingsV2.ai.models.reasoningEffortHint')"
-              hug
-            >
-              <SettingSegmented
-                v-model="row.reasoningEffort"
-                :options="reasoningOptions"
-                :aria-label="t('settingsV2.ai.models.reasoningEffort')"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.contextWindow"
-              :label="t('settingsV2.ai.models.contextWindow')"
-              :description="t('settingsV2.ai.models.contextWindowHint')"
-              hug
-            >
-              <input
-                v-model="row.contextWindow"
-                class="ai-input ai-num"
-                type="number"
-                min="1000"
-                max="10000000"
-                step="1000"
-                @blur="clampRowField(row, 'contextWindow')"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.maxTokens"
-              :label="t('settingsV2.ai.models.maxTokens')"
-              :description="t('settingsV2.ai.models.maxTokensHint')"
-              hug
-            >
-              <input
-                v-model="row.maxTokens"
-                class="ai-input ai-num"
-                type="number"
-                min="1"
-                max="1000000"
-                step="1"
-                @blur="clampRowField(row, 'maxTokens')"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.supportsImages"
-              :label="t('settingsV2.ai.models.supportsImages')"
-              :description="t('settingsV2.ai.models.supportsImagesHint')"
-              hug
-            >
-              <SettingSwitch v-model="row.supportsImages" :aria-label="t('settingsV2.ai.models.supportsImages')" />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.overrideApiBase"
-              :label="t('settingsV2.ai.models.overrideApiBase')"
-              :description="t('settingsV2.ai.models.overrideHint')"
-              vertical
-            >
-              <input
-                v-model="row.apiBase"
-                class="ai-input ai-mono"
-                type="text"
-                spellcheck="false"
-                :placeholder="draft.apiBase || t('settingsV2.ai.models.overrideInherit')"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.overrideApiKey"
-              :label="t('settingsV2.ai.models.overrideApiKey')"
-              :description="t('settingsV2.ai.models.overrideHint')"
-              vertical
-            >
-              <SettingSecretInput
-                v-model="row.apiKey"
-                :placeholder="t('settingsV2.ai.models.overrideInherit')"
-              />
-            </SettingRow>
-
-            <SettingRow
-              setting-id="ai.models.removeModel"
-              :label="t('settingsV2.ai.models.removeModel')"
-              :description="t('settingsV2.ai.models.keepOne')"
-              hug
-            >
-              <button
-                class="ai-btn ai-btn-sm ai-btn-danger"
-                type="button"
-                :disabled="draft.models.length <= 1"
-                @click="removeModel(row)"
+              <SettingRow
+                setting-id="ai.models.providerName"
+                :label="t('settingsV2.ai.models.name')"
+                :description="t('settingsV2.ai.models.nameHint')"
+                vertical
               >
-                {{ t('common.remove') }}
-              </button>
-            </SettingRow>
-          </SettingAccordionItem>
-        </div>
+                <input
+                  v-model="currentProvider.name"
+                  class="am-input"
+                  type="text"
+                  :placeholder="t('settingsV2.ai.models.namePlaceholder')"
+                />
+              </SettingRow>
 
-        <div v-if="fetchMessage || fetchError" class="ai-list-foot">
-          <span v-if="fetchMessage" class="ai-success">{{ fetchMessage }}</span>
-          <span v-if="fetchError" class="ai-error-inline">{{ fetchError }}</span>
-        </div>
-      </SettingSection>
+              <SettingRow
+                setting-id="ai.models.providerType"
+                :label="t('settingsV2.ai.models.type')"
+                :description="typeDescription"
+                hug
+              >
+                <select
+                  class="am-select am-select--type"
+                  :value="currentProvider.type"
+                  :aria-label="t('settingsV2.ai.models.type')"
+                  @change="onTypeChange"
+                >
+                  <option v-for="type in HARNESS_PROVIDER_TYPES" :key="type" :value="type">{{ type }}</option>
+                </select>
+              </SettingRow>
 
-      <!-- 连接测试 ------------------------------------------------------------ -->
-      <SettingSection
-        :title="t('settingsV2.ai.models.testSection')"
-        :subtitle="t('settingsV2.ai.models.testHint')"
-      >
-        <SettingRow
-          setting-id="ai.models.test"
-          :label="t('settingsV2.ai.models.testConnection')"
-          :description="t('settingsV2.ai.models.testDesc')"
-          hug
-          :max-control-width="620"
-        >
-          <div class="ai-test">
-            <SettingStatusPill
-              v-if="testing"
-              status="connecting"
-              :label="t('settingsV2.ai.models.testing')"
-              size="sm"
-            />
-            <template v-else-if="testResult">
-              <SettingStatusPill
-                :status="testResult.ok ? 'online' : 'error'"
-                :label="testResult.ok ? t('settingsV2.ai.models.testOk') : t('settingsV2.ai.models.testFail')"
-                size="sm"
-              />
-              <span v-if="typeof testResult.latencyMs === 'number'" class="ai-meta-text">
-                {{ t('settingsV2.ai.models.testLatency', { ms: testResult.latencyMs }) }}
-              </span>
-              <span v-if="typeof testResult.status === 'number'" class="ai-meta-text">
-                HTTP {{ testResult.status }}
-              </span>
-              <span v-if="testResult.error" class="ai-error-inline">{{ testResult.error }}</span>
-            </template>
-            <span v-else class="ai-hint">{{ t('settingsV2.ai.models.testNotRun') }}</span>
-            <button
-              class="ai-btn"
-              type="button"
-              :disabled="testing || !draft.apiBase.trim()"
-              @click="testConnection"
+              <SettingRow
+                setting-id="ai.models.apiBase"
+                :label="t('settingsV2.ai.models.apiBase')"
+                :description="t('settingsV2.ai.models.apiBaseHint')"
+                vertical
+              >
+                <div class="am-url-line">
+                  <input
+                    v-model="currentProvider.apiBase"
+                    class="am-input am-mono"
+                    type="text"
+                    spellcheck="false"
+                    :placeholder="t('settingsV2.ai.models.apiBasePlaceholder')"
+                    @blur="onEndpointBlur(currentProvider)"
+                  />
+                  <button class="am-btn am-btn-sm" type="button" @click="runDetect(currentProvider)">
+                    {{ t('settingsV2.ai.models.detect') }}
+                  </button>
+                </div>
+                <div v-if="detectMessage(currentProvider.uid)" class="am-detect-line" :class="detectTone(currentProvider.uid)">
+                  {{ detectMessage(currentProvider.uid) }}
+                </div>
+              </SettingRow>
+
+              <SettingRow
+                setting-id="ai.models.apiKey"
+                :label="t('settingsV2.ai.models.apiKey')"
+                :description="t('settingsV2.ai.models.apiKeyHint')"
+                vertical
+              >
+                <SettingSecretInput
+                  v-model="currentProvider.apiKey"
+                  placeholder="sk-..."
+                />
+              </SettingRow>
+
+              <SettingRow
+                setting-id="ai.models.showPrefix"
+                :label="t('settingsV2.ai.models.showPrefix')"
+                :description="t('settingsV2.ai.models.showPrefixHint')"
+                hug
+              >
+                <SettingSwitch
+                  v-model="currentProvider.showNamePrefix"
+                  :aria-label="t('settingsV2.ai.models.showPrefix')"
+                />
+              </SettingRow>
+
+              <SettingRow
+                v-if="envOverrides.length > 0 && envAppliesToCurrent"
+                setting-id="ai.models.envOverrides"
+                :label="t('settingsV2.ai.models.envOverrides')"
+                :description="t('settingsV2.ai.models.envOverrideNote')"
+                vertical
+              >
+                <div class="am-inline">
+                  <code v-for="name in envOverrides" :key="name" class="am-tag is-warning">{{ name }}</code>
+                </div>
+              </SettingRow>
+
+              <SettingRow
+                setting-id="ai.models.test"
+                :label="t('settingsV2.ai.models.testConnection')"
+                :description="t('settingsV2.ai.models.testDesc')"
+                hug
+              >
+                <div class="am-test">
+                  <button
+                    class="am-btn am-btn-sm"
+                    type="button"
+                    :disabled="isBusy(currentProvider.uid, 'test') || !currentProvider.apiBase.trim()"
+                    @click="testConnection(currentProvider)"
+                  >
+                    {{ isBusy(currentProvider.uid, 'test') ? t('settingsV2.ai.models.testing') : t('settingsV2.ai.models.test') }}
+                  </button>
+                  <span class="am-status-line" :class="statusOf(currentProvider.uid, 'test').tone">
+                    {{ statusOf(currentProvider.uid, 'test').text || t('settingsV2.ai.models.testNotRun') }}
+                  </span>
+                </div>
+              </SettingRow>
+
+              <SettingRow
+                :label="t('settingsV2.ai.models.removeProvider')"
+                :description="t('settingsV2.ai.models.removeProviderHint')"
+                hug
+              >
+                <button
+                  class="am-btn am-btn-sm am-btn-danger"
+                  type="button"
+                  :disabled="draft.providers.length <= 1"
+                  @click="removeProvider(currentProvider)"
+                >
+                  {{ t('common.remove') }}
+                </button>
+              </SettingRow>
+            </SettingSection>
+
+            <!-- 模型列表：两行式紧凑表格 ----------------------------------------- -->
+            <SettingSection
+              setting-id="ai.models.list"
+              :title="t('settingsV2.ai.models.listSection')"
+              :subtitle="t('settingsV2.ai.models.listHint')"
             >
-              {{ testing ? t('settingsV2.ai.models.testing') : t('settingsV2.ai.models.test') }}
-            </button>
-          </div>
-        </SettingRow>
-        <div v-if="testError" class="ai-error ai-row-error">{{ testError }}</div>
-      </SettingSection>
+              <template #actions>
+                <button class="am-btn am-btn-sm" type="button" @click="addModel">
+                  {{ t('settingsV2.ai.models.add') }}
+                </button>
+                <button
+                  class="am-btn am-btn-sm"
+                  type="button"
+                  :disabled="isBusy(currentProvider.uid, 'fetch') || !currentProvider.apiBase.trim()"
+                  @click="fetchModels(currentProvider)"
+                >
+                  {{ isBusy(currentProvider.uid, 'fetch') ? t('settingsV2.ai.models.fetching') : t('settingsV2.ai.models.fetch') }}
+                </button>
+              </template>
 
-      <!-- 运行行为 ------------------------------------------------------------ -->
+              <div class="am-mlist">
+                <div class="am-mhead">
+                  <span>{{ t('settingsV2.ai.models.id') }}</span>
+                  <span>{{ t('settingsV2.ai.models.name') }}</span>
+                  <span>{{ t('settingsV2.ai.models.reasoningEffort') }}</span>
+                  <span />
+                </div>
+                <div v-if="currentProvider.models.length === 0" class="am-mfoot">
+                  <span class="am-status-line">{{ t('settingsV2.ai.models.empty') }}</span>
+                </div>
+                <div v-for="row in currentProvider.models" :key="row.uid" class="am-mrow">
+                  <div class="am-mrow-top">
+                    <input
+                      v-model="row.id"
+                      class="am-input am-mono"
+                      type="text"
+                      spellcheck="false"
+                      :placeholder="t('settingsV2.ai.models.idPlaceholder')"
+                      @change="onModelIdChange(currentProvider, row)"
+                    />
+                    <input
+                      v-model="row.name"
+                      class="am-input"
+                      type="text"
+                      :placeholder="t('settingsV2.ai.models.namePlaceholder')"
+                      @input="row.manual.name = true"
+                    />
+                    <select
+                      class="am-select am-select--sm"
+                      :value="row.reasoningEffort"
+                      :aria-label="t('settingsV2.ai.models.reasoningEffort')"
+                      @change="onEffortChange(row, $event)"
+                    >
+                      <option v-for="effort in HARNESS_REASONING_EFFORTS" :key="effort" :value="effort">
+                        {{ effort }}
+                      </option>
+                    </select>
+                    <button
+                      class="am-rm"
+                      type="button"
+                      :title="t('settingsV2.ai.models.removeModel')"
+                      :aria-label="t('settingsV2.ai.models.removeModel')"
+                      :disabled="currentProvider.models.length <= 1"
+                      @click="removeModel(currentProvider, row)"
+                    >
+                      <Icon name="x" :size="13" />
+                    </button>
+                  </div>
+                  <div class="am-mrow-bot">
+                    <span class="am-mfield">
+                      <span>{{ t('settingsV2.ai.models.contextWindowShort') }}</span>
+                      <input
+                        v-model="row.contextWindow"
+                        class="am-input am-mono am-mini"
+                        type="text"
+                        inputmode="numeric"
+                        placeholder="1000000"
+                        @input="row.manual.contextWindow = true"
+                      />
+                      <span class="am-human">{{ formatTokenShort(row.contextWindow) || t('settingsV2.ai.models.fallbackCtx') }}</span>
+                    </span>
+                    <span class="am-mfield">
+                      <span>{{ t('settingsV2.ai.models.maxTokensShort') }}</span>
+                      <input
+                        v-model="row.maxTokens"
+                        class="am-input am-mono am-mini"
+                        type="text"
+                        inputmode="numeric"
+                        placeholder="393216"
+                        @input="row.manual.maxTokens = true"
+                      />
+                      <span class="am-human">{{ formatTokenShort(row.maxTokens) || t('settingsV2.ai.models.fallbackOut') }}</span>
+                    </span>
+                    <span class="am-mimg">
+                      <span>{{ t('settingsV2.ai.models.supportsImages') }}</span>
+                      <SettingSwitch
+                        v-model="row.supportsImages"
+                        :aria-label="t('settingsV2.ai.models.supportsImages')"
+                        @update:model-value="row.manual.supportsImages = true"
+                      />
+                    </span>
+                    <span class="am-mflag" :class="{ dim: row.source !== 'fetched' }">
+                      {{ row.source === 'fetched' ? t('settingsV2.ai.models.sourceFetched') : t('settingsV2.ai.models.sourceManual') }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div class="am-mfoot">
+                <span class="am-status-line" :class="statusOf(currentProvider.uid, 'fetch').tone">
+                  {{ statusOf(currentProvider.uid, 'fetch').text }}
+                </span>
+              </div>
+            </SettingSection>
+          </template>
+        </main>
+      </div>
+
+      <!-- 运行行为 -------------------------------------------------------------- -->
       <SettingSection :title="t('settingsV2.ai.models.behaviourSection')">
         <SettingRow
           setting-id="ai.models.maxTurns"
@@ -419,7 +393,7 @@
         >
           <input
             v-model.number="draft.maxTurns"
-            class="ai-input ai-num"
+            class="am-input am-num"
             type="number"
             min="1"
             max="100"
@@ -455,7 +429,7 @@
         >
           <textarea
             v-model="draft.systemPrompt"
-            class="ai-input ai-textarea"
+            class="am-input am-textarea"
             rows="8"
             spellcheck="false"
           />
@@ -474,34 +448,40 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DEFAULT_HARNESS_CONFIG } from '@shared/harness'
-import type { HarnessConfig, HarnessConfigSnapshot, HarnessReasoningEffort } from '@shared/harness'
+import {
+  DEFAULT_HARNESS_CONFIG,
+  HARNESS_PROVIDER_TYPES,
+  HARNESS_REASONING_EFFORTS,
+  normalizeHarnessProviderType,
+  normalizeHarnessReasoningEffort
+} from '@shared/harness'
+import type {
+  HarnessConfig,
+  HarnessConfigSnapshot,
+  HarnessProviderType
+} from '@shared/harness'
 import type { HarnessEndpointTestResult } from '@shared/mcpProbe'
-import type { HarnessModelFormat } from '@shared/harnessModels'
 import { useUIStore } from '../../../stores/ui'
 import {
   clampMaxTurns,
-  clampModelNumber,
+  defaultModelGroups,
+  detectProviderProtocol,
   draftSignature,
-  mergeFetchedModels,
-  modelSelectOptions,
+  formatTokenShort,
+  markProviderTypeManual,
+  mergeFetchedIntoProvider,
   newModelRow,
+  newProviderDraft,
   normalizeDraftNumbers,
-  rowsLookPristine,
-  rowsMatchLastFetch,
-  toHarnessConfig,
+  removeModelFromProvider,
   toHarnessDraft,
+  toHarnessPatch,
   type HarnessDraft,
-  type ModelNumericKey,
-  type ModelRowDraft
+  type ModelRowDraft,
+  type ProviderDraft
 } from '../../../settings/harnessDraft'
-import {
-  PROVIDER_PRESETS,
-  matchProviderPreset,
-  type ProviderPreset
-} from '../../../settings/providerPresets'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
@@ -510,17 +490,7 @@ import SettingSegmented from '../ui/SettingSegmented.vue'
 import SettingSecretInput from '../ui/SettingSecretInput.vue'
 import SettingStatusPill from '../ui/SettingStatusPill.vue'
 import SettingDirtyBar from '../ui/SettingDirtyBar.vue'
-import SettingAccordionItem from '../ui/SettingAccordionItem.vue'
 import Icon from '../../ui/Icon.vue'
-
-/** 接口返回的「模型列表格式」→ i18n key（拉取成功提示里展示）。 */
-const MODEL_FORMAT_LABEL_KEYS: Record<HarnessModelFormat, string> = {
-  openai: 'settingsV2.ai.models.format.openai',
-  anthropic: 'settingsV2.ai.models.format.anthropic',
-  google: 'settingsV2.ai.models.format.google',
-  ollama: 'settingsV2.ai.models.format.ollama',
-  generic: 'settingsV2.ai.models.format.generic'
-}
 
 const { t } = useI18n()
 const uiStore = useUIStore()
@@ -534,40 +504,21 @@ const breadcrumbs = computed(() => [
 const snapshot = ref<HarnessConfigSnapshot | null>(null)
 const draft = ref<HarnessDraft>(toHarnessDraft(DEFAULT_HARNESS_CONFIG))
 const selectedUid = ref('')
-/**
- * 就地展开的模型行 uid（`''` = 全部收起）。
- *
- * 单列 + accordion 后右侧详情面板不存在了：点哪一条就在那一条**正下方**展开它的参数，
- * 同一时刻只展开一个。`selectedUid` 仍是保存 / 合并逻辑的唯一真源，展开态只影响渲染。
- */
-const expandedUid = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const saved = ref(false)
 const loadError = ref('')
 const saveError = ref('')
-const fetchingModels = ref(false)
-const fetchMessage = ref('')
-const fetchError = ref('')
-const testing = ref(false)
-const testResult = ref<HarnessEndpointTestResult | null>(null)
-const testError = ref('')
-const apiBaseInput = ref<HTMLInputElement | null>(null)
 
-/** 上一次成功拉取时的 apiBase + apiKey，避免同一配置重复请求。 */
-let lastFetchSignature = ''
-/** 上一次拉取写入的模型 id，用于判断「列表是不是自动拉出来的」。 */
-let lastFetchedIds: string[] = []
-/**
- * 上一次载入 / 保存时的配置签名（脏检测基准）。
- *
- * 必须是 `ref`：`dirty` 是 computed，基准若是普通变量，computed 会把旧的 `true`
- * 缓存住，直到草稿再次变化才重算（同一模式在 MCP / Agents 页曾引起误报）。
- */
-const savedSignature = ref(
-  draftSignature(toHarnessDraft(DEFAULT_HARNESS_CONFIG), DEFAULT_HARNESS_CONFIG)
-)
+interface ProviderMessages {
+  test?: { text: string; tone: '' | 'ok' | 'err' | 'busy' }
+  fetch?: { text: string; tone: '' | 'ok' | 'err' | 'busy' }
+  detect?: { text: string; tone: '' | 'ok' | 'warn' }
+}
+const messages = reactive<Record<string, ProviderMessages>>({})
+const busy = reactive<Record<string, boolean>>({})
 
+const savedSignature = ref(draftSignature(toHarnessDraft(DEFAULT_HARNESS_CONFIG), DEFAULT_HARNESS_CONFIG))
 let savedTimer: ReturnType<typeof setTimeout> | null = null
 
 const defaults = computed<HarnessConfig>(() => snapshot.value?.defaults ?? DEFAULT_HARNESS_CONFIG)
@@ -576,46 +527,29 @@ const envOverrides = computed(() => snapshot.value?.envOverrides ?? [])
 const configError = computed(() => snapshot.value?.error ?? '')
 
 const dirty = computed(
-  () =>
-    Boolean(snapshot.value) &&
-    draftSignature(draft.value, defaults.value) !== savedSignature.value
+  () => Boolean(snapshot.value) && draftSignature(draft.value, defaults.value) !== savedSignature.value
 )
 
-const selectOptions = computed(() => modelSelectOptions(draft.value.models, draft.value.model))
+const defaultGroups = computed(() => defaultModelGroups(draft.value))
 
-/** 详情/展开区对应的行；列表为空时为 undefined。 */
-const detailRow = computed<ModelRowDraft | undefined>(() => {
-  const rows = draft.value.models
-  return rows.find((row) => row.uid === selectedUid.value) ?? rows[0]
+const currentProvider = computed<ProviderDraft | undefined>(() => {
+  const providers = draft.value.providers
+  return providers.find((p) => p.uid === selectedUid.value) ?? providers[0]
 })
-/** 实际生效的行 uid（selectedUid 失效时回落到第一行）。 */
-const detailUid = computed(() => detailRow.value?.uid ?? '')
 
-/** 点条目：展开它并把它变成当前行；再点一次收起。 */
-function toggleRow(row: ModelRowDraft): void {
-  if (expandedUid.value === row.uid) {
-    expandedUid.value = ''
-    return
-  }
-  expandedUid.value = row.uid
-  selectedUid.value = row.uid
-}
+const envAppliesToCurrent = computed(() => {
+  const target = snapshot.value?.envOverrideProviderId
+  if (!target) return true
+  return currentProvider.value?.id === target
+})
 
-/** 摘要行里的服务商：优先看该行的独立接口地址，回落全局地址。 */
-function providerLabel(row: ModelRowDraft): string {
-  const preset = matchProviderPreset(row.apiBase.trim() || draft.value.apiBase.trim())
-  return preset ? t(preset.labelKey) : t('settingsV2.ai.presets.custom')
-}
-
-const activePreset = computed<ProviderPreset | undefined>(() =>
-  matchProviderPreset(draft.value.apiBase)
-)
-const activePresetId = computed(() => activePreset.value?.id ?? '')
-
-const reasoningOptions: Array<{ value: HarnessReasoningEffort; label: string }> = [
-  { value: 'max', label: 'Max' },
-  { value: 'high', label: 'High' }
-]
+const typeDescription = computed(() => {
+  const provider = currentProvider.value
+  if (!provider) return ''
+  return provider.typeManual
+    ? t('settingsV2.ai.models.typeHintManual')
+    : t('settingsV2.ai.models.typeHint')
+})
 
 const approvalOptions = computed(() => [
   { value: 'ask' as const, label: t('settingsV2.ai.models.approvalAsk') },
@@ -633,13 +567,38 @@ function signatureOf(config: HarnessConfig): string {
   return draftSignature(toHarnessDraft(config), defaults.value)
 }
 
-function isDefaultModel(row: ModelRowDraft): boolean {
-  const id = row.id.trim()
-  return Boolean(id) && id === draft.value.model.trim()
+function msg(uid: string): ProviderMessages {
+  if (!messages[uid]) messages[uid] = {}
+  return messages[uid]
 }
 
-function clampRowField(row: ModelRowDraft, key: ModelNumericKey): void {
-  row[key] = String(clampModelNumber(key, row[key]))
+function isBusy(uid: string, kind: 'test' | 'fetch'): boolean {
+  return Boolean(busy[`${uid}:${kind}`])
+}
+
+function setBusy(uid: string, kind: 'test' | 'fetch', value: boolean): void {
+  busy[`${uid}:${kind}`] = value
+}
+
+function statusOf(uid: string, kind: 'test' | 'fetch'): { text: string; tone: string } {
+  const entry = msg(uid)[kind]
+  return { text: entry?.text ?? '', tone: entry?.tone ?? '' }
+}
+
+function detectMessage(uid: string): string {
+  return msg(uid).detect?.text ?? ''
+}
+
+function detectTone(uid: string): string {
+  return msg(uid).detect?.tone ?? ''
+}
+
+function providerFlags(provider: ProviderDraft): string[] {
+  const flags: string[] = []
+  const parsed = draft.value.defaultModelKey.split('::')
+  if (parsed[0] && parsed[0] === provider.id) flags.push(t('settingsV2.ai.models.badgeDefault'))
+  if (provider.showNamePrefix) flags.push(t('settingsV2.ai.models.badgePrefix'))
+  return flags
 }
 
 function flashSaved(): void {
@@ -653,16 +612,14 @@ function flashSaved(): void {
 
 /* ------------------------------- persistence ---------------------------- */
 
-function applySnapshot(result: HarnessConfigSnapshot): void {
+function applySnapshot(result: HarnessConfigSnapshot, keepProviderId?: string): void {
   snapshot.value = result
   draft.value = toHarnessDraft(result.config)
-  selectedUid.value = draft.value.models[0]?.uid ?? ''
-  expandedUid.value = selectedUid.value
+  const keep = keepProviderId
+    ? draft.value.providers.find((p) => p.id === keepProviderId)
+    : undefined
+  selectedUid.value = keep?.uid ?? draft.value.providers[0]?.uid ?? ''
   savedSignature.value = signatureOf(result.config)
-  testResult.value = null
-  testError.value = ''
-  fetchMessage.value = ''
-  fetchError.value = ''
 }
 
 async function load(): Promise<void> {
@@ -677,9 +634,6 @@ async function load(): Promise<void> {
   try {
     const result = await window.electronAPI.acpGetHarnessConfig()
     applySnapshot(result)
-    lastFetchSignature = ''
-    lastFetchedIds = []
-    // 深链高亮可能在数据到位前就发出去了（首次拉配置是异步的），这里补发一次。
     repulseIfHighlighted()
   } catch (e) {
     loadError.value = errorText(e)
@@ -690,25 +644,16 @@ async function load(): Promise<void> {
 
 async function save(): Promise<void> {
   if (saving.value || !snapshot.value) return
-  const currentIndex = Math.max(
-    0,
-    draft.value.models.findIndex((row) => row.uid === detailUid.value)
-  )
+  const currentId = currentProvider.value?.id
   normalizeDraftNumbers(draft.value, defaults.value)
-  const config = toHarnessConfig(draft.value, defaults.value)
-  // 保存前把「默认模型」同步成实际要写盘的值，避免下拉与列表短暂不一致。
-  draft.value.model = config.model
+  const patch = toHarnessPatch(draft.value, defaults.value)
+  draft.value.defaultModelKey = `${patch.defaultModel.providerId}::${patch.defaultModel.modelId}`
   saving.value = true
   saveError.value = ''
   saved.value = false
   try {
-    const result = await window.electronAPI.acpSetHarnessConfig(config)
-    snapshot.value = result
-    const next = toHarnessDraft(result.config)
-    const index = Math.min(currentIndex, Math.max(0, next.models.length - 1))
-    draft.value = next
-    selectedUid.value = next.models[index]?.uid ?? ''
-    savedSignature.value = signatureOf(result.config)
+    const result = await window.electronAPI.acpPatchHarnessConfig(patch)
+    applySnapshot(result, currentId)
     flashSaved()
   } catch (e) {
     saveError.value = errorText(e)
@@ -723,196 +668,178 @@ async function reload(): Promise<void> {
 
 function discard(): void {
   if (!snapshot.value) return
-  applySnapshot(snapshot.value)
+  const currentId = currentProvider.value?.id
+  applySnapshot(snapshot.value, currentId)
 }
 
-/* ------------------------------- model list ----------------------------- */
+/* ------------------------------- providers ------------------------------ */
 
-function addModel(): void {
-  const row = newModelRow()
-  draft.value.models.push(row)
-  selectedUid.value = row.uid
-  // 新建后自动展开，光标能直接落到参数上（旧布局靠右侧详情面板实现同样效果）。
-  expandedUid.value = row.uid
+function selectProvider(uid: string): void {
+  selectedUid.value = uid
 }
 
-function removeModel(row: ModelRowDraft): void {
-  if (draft.value.models.length <= 1) return
-  const index = draft.value.models.findIndex((item) => item.uid === row.uid)
+function addProvider(): void {
+  const provider = newProviderDraft(draft.value.providers.map((p) => p.id))
+  draft.value.providers.push(provider)
+  selectedUid.value = provider.uid
+}
+
+function removeProvider(provider: ProviderDraft): void {
+  if (draft.value.providers.length <= 1) return
+  const index = draft.value.providers.findIndex((p) => p.uid === provider.uid)
   if (index < 0) return
-  draft.value.models.splice(index, 1)
-  // 删掉的正好是默认模型时，回落到第一条（与旧实现一致）。
-  const stillListed = draft.value.models.some(
-    (item) => item.id.trim() === draft.value.model.trim()
-  )
-  if (!stillListed) draft.value.model = draft.value.models[0]?.id.trim() ?? ''
-  selectedUid.value =
-    draft.value.models[Math.min(index, draft.value.models.length - 1)]?.uid ?? ''
-  // 删掉的正是展开项时，把展开态交给相邻条目（否则会整块收起，看不到参数）。
-  if (!draft.value.models.some((item) => item.uid === expandedUid.value)) {
-    expandedUid.value = selectedUid.value
+  draft.value.providers.splice(index, 1)
+  const parsed = draft.value.defaultModelKey.split('::')
+  if (parsed[0] === provider.id) {
+    const next = draft.value.providers[Math.min(index, draft.value.providers.length - 1)]
+    const modelId = next?.models.find((m) => m.id.trim())?.id.trim() ?? ''
+    draft.value.defaultModelKey = next && modelId ? `${next.id}::${modelId}` : ''
+  }
+  selectedUid.value = draft.value.providers[Math.min(index, draft.value.providers.length - 1)]?.uid ?? ''
+}
+
+function onTypeChange(event: Event): void {
+  const provider = currentProvider.value
+  if (!provider) return
+  const value = (event.target as HTMLSelectElement).value as HarnessProviderType
+  markProviderTypeManual(provider, normalizeHarnessProviderType(value, provider.apiBase))
+  msg(provider.uid).detect = {
+    text: t('settingsV2.ai.models.typeManualNotice', { type: provider.type }),
+    tone: 'warn'
   }
 }
 
-function onModelIdChange(row: ModelRowDraft): void {
+function onEndpointBlur(provider: ProviderDraft): void {
+  if (provider.typeManual) return
+  const feedback = detectProviderProtocol(provider, false)
+  msg(provider.uid).detect = { text: feedback.text, tone: feedback.tone }
+}
+
+function runDetect(provider: ProviderDraft): void {
+  const feedback = detectProviderProtocol(provider, true)
+  msg(provider.uid).detect = { text: feedback.text, tone: feedback.tone }
+}
+
+/* ------------------------------- models --------------------------------- */
+
+function addModel(): void {
+  const provider = currentProvider.value
+  if (!provider) return
+  provider.models.push(newModelRow())
+}
+
+function removeModel(provider: ProviderDraft, row: ModelRowDraft): void {
+  if (provider.models.length <= 1) return
+  removeModelFromProvider(provider, row.uid)
+  const parsed = draft.value.defaultModelKey.split('::')
+  if (parsed[0] === provider.id && parsed[1] === row.id.trim()) {
+    const next = provider.models.find((m) => m.id.trim())?.id.trim() ?? ''
+    draft.value.defaultModelKey = next ? `${provider.id}::${next}` : ''
+  }
+}
+
+function onModelIdChange(provider: ProviderDraft, row: ModelRowDraft): void {
   const next = row.id.trim()
-  if (next && next !== row.previousId && draft.value.model === row.previousId) {
-    draft.value.model = next
+  if (next && next !== row.previousId) {
+    const oldKey = `${provider.id}::${row.previousId}`
+    if (draft.value.defaultModelKey === oldKey) draft.value.defaultModelKey = `${provider.id}::${next}`
   }
   row.previousId = next
 }
 
-/* ------------------------- 从接口拉取模型列表 -------------------------- */
-
-function currentModelSignature(): string {
-  return `${draft.value.apiBase.trim()}\u0000${draft.value.apiKey.trim()}`
+function onEffortChange(row: ModelRowDraft, event: Event): void {
+  row.reasoningEffort = normalizeHarnessReasoningEffort((event.target as HTMLSelectElement).value)
+  row.manual.effort = true
 }
 
-async function fetchModels(options: { auto?: boolean } = {}): Promise<void> {
-  if (fetchingModels.value) return
-  const apiBase = draft.value.apiBase.trim()
+async function fetchModels(provider: ProviderDraft): Promise<void> {
+  if (isBusy(provider.uid, 'fetch')) return
+  const apiBase = provider.apiBase.trim()
   if (!apiBase) {
-    if (!options.auto) fetchError.value = t('settingsV2.ai.models.fetchNoBase')
+    msg(provider.uid).fetch = { text: t('settingsV2.ai.models.fetchNoBase'), tone: 'err' }
     return
   }
-
-  fetchingModels.value = true
-  fetchError.value = ''
-  fetchMessage.value = ''
+  setBusy(provider.uid, 'fetch', true)
+  msg(provider.uid).fetch = { text: t('settingsV2.ai.models.fetching'), tone: 'busy' }
   try {
     const result = await window.electronAPI.acpDiscoverHarnessModels({
       apiBase,
-      apiKey: draft.value.apiKey.trim() || undefined
+      apiKey: provider.apiKey.trim() || undefined,
+      type: provider.type
     })
     if (!result.ok || result.models.length === 0) {
-      fetchError.value = t('settingsV2.ai.models.fetchFailed', {
-        error: result.error || t('settingsV2.ai.models.fetchEmpty')
-      })
+      msg(provider.uid).fetch = {
+        text: t('settingsV2.ai.models.fetchFailed', {
+          error: result.error || t('settingsV2.ai.models.fetchEmpty')
+        }),
+        tone: 'err'
+      }
       return
     }
-    const merged = mergeFetchedModels({
-      rows: draft.value.models,
-      selectedUid: detailUid.value,
-      model: draft.value.model,
-      fetched: result.models,
-      defaults: defaults.value,
-      lastFetchedIds
-    })
-    draft.value.models = merged.rows
-    draft.value.model = merged.model
-    selectedUid.value = merged.selectedUid
-    lastFetchedIds = merged.fetchedIds
-    lastFetchSignature = currentModelSignature()
-    const formatKey = MODEL_FORMAT_LABEL_KEYS[result.format ?? 'generic'] ?? MODEL_FORMAT_LABEL_KEYS.generic
-    fetchMessage.value = t('settingsV2.ai.models.fetchSuccess', {
-      count: result.models.length,
-      format: t(formatKey)
-    })
-  } catch (e) {
-    fetchError.value = t('settingsV2.ai.models.fetchFailed', { error: errorText(e) })
-  } finally {
-    fetchingModels.value = false
-  }
-}
-
-/** 地址 / 密钥失焦时自动拉一次；用户手改过模型列表后不再自动覆盖。 */
-function onEndpointBlur(): void {
-  const apiBase = draft.value.apiBase.trim()
-  if (!apiBase) return
-  if (currentModelSignature() === lastFetchSignature) return
-  if (
-    !rowsLookPristine(draft.value.models, defaults.value) &&
-    !rowsMatchLastFetch(draft.value.models, lastFetchedIds) &&
-    draft.value.models.some((row) => row.id.trim())
-  ) {
-    return
-  }
-  void fetchModels({ auto: true })
-}
-
-/* ------------------------------- 预设 / 测试 ---------------------------- */
-
-function applyPreset(preset: ProviderPreset): void {
-  if (preset.custom) {
-    apiBaseInput.value?.focus()
-    return
-  }
-  if (draft.value.apiBase.trim() === preset.apiBase) return
-  draft.value.apiBase = preset.apiBase
-  testResult.value = null
-  testError.value = ''
-  void fetchModels({ auto: true })
-}
-
-function openConsole(url: string): void {
-  void window.electronAPI.openExternal(url)
-}
-
-async function testConnection(): Promise<void> {
-  if (testing.value) return
-  const baseUrl = draft.value.apiBase.trim()
-  if (!baseUrl) {
-    testError.value = t('settingsV2.ai.models.fetchNoBase')
-    return
-  }
-  testing.value = true
-  testError.value = ''
-  testResult.value = null
-  try {
-    const result = await window.electronAPI.acpTestHarnessEndpoint({
-      baseUrl,
-      apiKey: draft.value.apiKey.trim() || undefined
-    })
-    testResult.value = result
-  } catch (e) {
-    testError.value = errorText(e)
-  } finally {
-    testing.value = false
-  }
-}
-
-onMounted(() => {
-  void (async () => {
-    await load()
-    // 首次打开设置（模型列表还是默认值）时自动拉一次，省掉手动点按钮。
-    if (snapshot.value && draft.value.apiBase.trim() && rowsLookPristine(draft.value.models, defaults.value)) {
-      void fetchModels({ auto: true })
+    const stats = mergeFetchedIntoProvider(provider, result.models)
+    msg(provider.uid).fetch = {
+      text: t('settingsV2.ai.models.fetchSuccess', {
+        added: stats.added,
+        preserved: stats.preserved,
+        overwritten: stats.overwritten
+      }),
+      tone: 'ok'
     }
-  })()
-})
+  } catch (e) {
+    msg(provider.uid).fetch = {
+      text: t('settingsV2.ai.models.fetchFailed', { error: errorText(e) }),
+      tone: 'err'
+    }
+  } finally {
+    setBusy(provider.uid, 'fetch', false)
+  }
+}
+
+async function testConnection(provider: ProviderDraft): Promise<void> {
+  if (isBusy(provider.uid, 'test')) return
+  const baseUrl = provider.apiBase.trim()
+  if (!baseUrl) {
+    msg(provider.uid).test = { text: t('settingsV2.ai.models.fetchNoBase'), tone: 'err' }
+    return
+  }
+  setBusy(provider.uid, 'test', true)
+  msg(provider.uid).test = { text: t('settingsV2.ai.models.testing'), tone: 'busy' }
+  try {
+    const result: HarnessEndpointTestResult = await window.electronAPI.acpTestHarnessEndpoint({
+      baseUrl,
+      apiKey: provider.apiKey.trim() || undefined
+    })
+    if (result.ok) {
+      const latency = typeof result.latencyMs === 'number' ? ` · ${result.latencyMs}ms` : ''
+      const status = typeof result.status === 'number' ? ` · HTTP ${result.status}` : ''
+      msg(provider.uid).test = {
+        text: `${t('settingsV2.ai.models.testOk')}${status}${latency}（${provider.type}）`,
+        tone: 'ok'
+      }
+    } else {
+      msg(provider.uid).test = {
+        text: `${t('settingsV2.ai.models.testFail')}：${result.error || t('settingsV2.ai.models.testFail')}`,
+        tone: 'err'
+      }
+    }
+  } catch (e) {
+    msg(provider.uid).test = { text: `${t('settingsV2.ai.models.testFail')}：${errorText(e)}`, tone: 'err' }
+  } finally {
+    setBusy(provider.uid, 'test', false)
+  }
+}
 
 /* ------------------------- 深链高亮（搜索面板跳转） ---------------------- */
 
-/** 只存在于展开区里的错点：命中时先把对应行展开，否则 scrollIntoView 会落在空节点上。 */
-const BODY_ANCHORS = new Set([
-  'ai.models.modelId',
-  'ai.models.modelName',
-  'ai.models.reasoningEffort',
-  'ai.models.contextWindow',
-  'ai.models.maxTokens',
-  'ai.models.supportsImages',
-  'ai.models.overrideApiBase',
-  'ai.models.overrideApiKey',
-  'ai.models.removeModel'
-])
-
-// `flush: 'sync'` + `immediate`：必须早于 `useSettingHighlight` 的 scrollIntoView
-// 把展开态切好；否则淡冲到收起条目的字段时，锚点元素根本不在 DOM 里。
-watch(
-  () => uiStore.settingsHighlightId,
-  (id) => {
-    if (!id || !BODY_ANCHORS.has(id)) return
-    if (!expandedUid.value) expandedUid.value = detailUid.value
-  },
-  { flush: 'sync', immediate: true }
-)
-
-/** 数据（模型列表）到位后重新请求同一个 id，让高亮重新跑一次滚动 + 脉冲。 */
 function repulseIfHighlighted(): void {
   const id = uiStore.settingsHighlightId
   if (!id || !id.startsWith('ai.models.')) return
   uiStore.setSettingsHighlight(id)
 }
+
+onMounted(() => {
+  void load()
+})
 
 onBeforeUnmount(() => {
   if (savedTimer) {
@@ -923,7 +850,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.ai-inline {
+.am-inline {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -931,7 +858,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
-.ai-path {
+.am-path {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -941,8 +868,8 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.ai-input,
-.ai-select {
+.am-input,
+.am-select {
   width: 100%;
   min-width: 0;
   padding: 5px 9px;
@@ -951,33 +878,43 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-color);
   color: var(--text-primary);
   border-radius: var(--radius-sm);
-}
-
-.ai-input:focus,
-.ai-select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
   outline: none;
 }
 
-.ai-select {
-  min-width: min(220px, 100%);
+.am-input:focus,
+.am-select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.am-select {
+  min-width: min(260px, 100%);
   max-width: 100%;
 }
 
-.ai-mono {
+.am-select--type {
+  width: 220px;
+}
+
+.am-select--sm {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: var(--text-xs);
+}
+
+.am-mono {
   font-family: var(--font-mono);
 }
 
-.ai-num {
-  /* 数字输入框固定一个可用宽度：靠 max-width 撑不住时会被 flex 压到 min-content（62px）。 */
+.am-num {
   width: 120px;
   min-width: 120px;
   max-width: 180px;
   text-align: right;
 }
 
-.ai-textarea {
+.am-textarea {
   resize: vertical;
   min-height: 120px;
   font-family: var(--font-mono);
@@ -985,7 +922,7 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
-.ai-btn {
+.am-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1001,136 +938,41 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast) ease, border-color var(--transition-fast) ease;
 }
 
-.ai-btn:not(:disabled):hover {
+.am-btn:not(:disabled):hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }
 
-.ai-btn:disabled {
+.am-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.ai-btn-primary {
+.am-btn-primary {
   background: var(--accent);
   border-color: transparent;
   color: var(--text-on-accent);
 }
 
-.ai-btn-primary:not(:disabled):hover {
+.am-btn-primary:not(:disabled):hover {
   background: var(--accent);
   filter: brightness(1.08);
 }
 
-.ai-btn-sm {
+.am-btn-sm {
   padding: 2px 8px;
   font-size: var(--text-2xs);
 }
 
-.ai-btn-danger {
+.am-btn-danger {
   color: var(--text-danger);
 }
 
-.ai-btn-danger:not(:disabled):hover {
+.am-btn-danger:not(:disabled):hover {
   background: var(--danger-soft);
 }
 
-.ai-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.ai-chip {
-  padding: 3px 9px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-pill);
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-.ai-chip:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.ai-chip.is-active {
-  background: var(--accent-soft);
-  border-color: transparent;
-  color: var(--text-accent);
-  font-weight: 600;
-}
-
-.ai-link {
-  padding: 0;
-  font-size: var(--text-xs);
-  color: var(--text-accent);
-  background: none;
-}
-
-.ai-link:hover {
-  text-decoration: underline;
-}
-
-.ai-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.ai-list-main {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ai-list-title {
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-list-sub {
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-list-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  margin-left: auto;
-}
-
-.ai-badge {
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: var(--text-3xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.ai-badge.is-accent {
-  background: var(--accent-soft);
-  color: var(--text-accent);
-}
-
-.ai-tag {
+.am-tag {
   padding: 1px 6px;
   border-radius: var(--radius-xs);
   background: var(--bg-tertiary);
@@ -1139,64 +981,321 @@ onBeforeUnmount(() => {
   font-family: var(--font-mono);
 }
 
-.ai-tag.is-warning {
+.am-tag.is-warning {
   background: var(--warning-soft);
   color: var(--text-warning);
 }
 
-.ai-list-foot {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px 14px 10px;
+.am-layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
 }
 
-.ai-test {
+@media (max-width: 820px) {
+  .am-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.am-side {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.am-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  font-size: var(--text-xs);
+  color: var(--text-faint);
+}
+
+.am-schema {
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+  color: var(--text-faint);
+}
+
+.am-plist {
+  display: flex;
+  flex-direction: column;
+}
+
+.am-pitem {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background var(--transition-fast) ease;
+}
+
+.am-pitem:hover {
+  background: var(--bg-hover);
+}
+
+.am-pitem.active {
+  background: var(--bg-selected);
+}
+
+.am-pitem.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+.am-pitem-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.am-pname {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-pitem-sub {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-pitem-flag {
+  font-size: var(--text-3xs);
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.am-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.am-dot.on {
+  background: var(--text-success);
+}
+
+.am-side-foot {
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.am-side-foot .am-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 6px 11px;
+}
+
+.am-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.am-url-line {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-start;
+  width: 100%;
 }
 
-.ai-meta-text {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
+.am-url-line .am-input {
+  flex: 1;
 }
 
-.ai-hint {
+.am-detect-line {
   font-size: var(--text-xs);
   line-height: 1.5;
   color: var(--text-faint);
 }
 
-/* 空列表态：给明确的新建 / 拉取 CTA，而不是一行居中灰字 */
-.ai-empty-block {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 26px 16px;
-  text-align: center;
+.am-detect-line.ok {
+  color: var(--text-success);
 }
 
-.ai-empty-text {
-  max-width: 380px;
-  font-size: var(--text-xs);
-  line-height: 1.6;
-  color: var(--text-faint);
+.am-detect-line.warn {
+  color: var(--text-warning);
 }
 
-.ai-empty-actions {
+.am-test {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  justify-content: center;
 }
 
-.ai-error {
+.am-mlist {
+  display: flex;
+  flex-direction: column;
+}
+
+.am-mhead,
+.am-mrow-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) 116px 26px;
+  gap: 8px;
+  align-items: center;
+}
+
+.am-mhead {
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  padding: 10px 18px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.am-mrow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.am-mrow:last-child {
+  border-bottom: none;
+}
+
+.am-mrow .am-input,
+.am-mrow .am-select {
+  padding: 4px 8px;
+  font-size: var(--text-xs);
+}
+
+.am-rm {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  color: var(--text-faint);
+}
+
+.am-rm:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--text-danger);
+}
+
+.am-rm:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.am-mrow-bot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  line-height: 1.2;
+}
+
+.am-mfield {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.am-mfield .am-mini {
+  width: 92px;
+  padding: 2px 6px;
+  font-size: var(--text-2xs);
+  text-align: right;
+}
+
+.am-human {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-faint);
+  min-width: 42px;
+}
+
+.am-mimg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.am-mflag {
+  font-size: var(--text-3xs);
+  font-weight: 600;
+  color: var(--text-accent);
+}
+
+.am-mflag.dim {
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.am-mfoot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.am-status-line {
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-faint);
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.am-status-line.ok {
+  color: var(--text-success);
+}
+
+.am-status-line.err {
+  color: var(--text-danger);
+}
+
+.am-status-line.busy {
+  color: var(--text-secondary);
+}
+
+.am-hint {
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.am-error {
   padding: 5px 8px;
   font-size: var(--text-xs);
   color: var(--text-danger);
@@ -1206,17 +1305,7 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
 }
 
-.ai-error-inline {
-  font-size: var(--text-xs);
-  color: var(--text-danger);
-  word-break: break-word;
-}
-
-.ai-row-error {
-  margin: 0 18px 12px;
-}
-
-.ai-success {
+.am-success {
   font-size: var(--text-xs);
   color: var(--text-success);
 }

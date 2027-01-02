@@ -719,15 +719,15 @@ async function loadQuota(): Promise<void> {
 async function persistQuota(memory: HarnessMemoryConfig): Promise<void> {
   const api = window.electronAPI
   const snapshot = quotaSnapshot.value
-  if (!api?.acpSetHarnessConfig || !snapshot) {
+  if (!api?.acpPatchHarnessConfig || !snapshot) {
     errorMsg.value = t('settingsV2.memory.quota.unavailable')
     return
   }
   busy.value = true
   errorMsg.value = ''
   try {
-    // 沿用既有 ~/.mir-harness/config.json 保存通道（只改 memory 字段，其余原样带回）
-    const saved = await api.acpSetHarnessConfig({ ...snapshot.config, memory })
+    // 按域 patch 保存：只写 memory 域，不再整份读改写覆盖模型/供应商配置
+    const saved = await api.acpPatchHarnessConfig({ memory })
     quotaSnapshot.value = saved
     const next = normalizeHarnessMemoryConfig(saved?.config?.memory, DEFAULT_HARNESS_MEMORY_CONFIG)
     quotaDraft.value = quotaDraftFrom(next)

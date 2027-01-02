@@ -138,6 +138,7 @@ import { useSettingsStore } from '../../../stores/settings'
 import { useUIStore, type SettingsRoute } from '../../../stores/ui'
 import { useAcpStore } from '../../../stores/acp'
 import { useRemoteStore } from '../../../stores/remote'
+import { harnessModelLabel as formatHarnessModelLabel } from '@shared/harness'
 import SettingPage from '../ui/SettingPage.vue'
 import SettingSection from '../ui/SettingSection.vue'
 import SettingRow from '../ui/SettingRow.vue'
@@ -246,9 +247,16 @@ async function refreshAll() {
     }
     if (harness.status === 'fulfilled' && harness.value) {
       const cfg = harness.value.config
-      harnessModel.value = cfg?.model || ''
-      harnessApiBase.value = cfg?.apiBase || ''
-      harnessHasKey.value = Boolean(cfg?.apiKey && cfg.apiKey.trim())
+      const provider =
+        cfg?.providers?.find((item) => item.id === cfg.defaultModel?.providerId) ??
+        cfg?.providers?.find((item) => item.enabled) ??
+        cfg?.providers?.[0]
+      const model =
+        provider?.models?.find((item) => item.id === cfg?.defaultModel?.modelId) ??
+        provider?.models?.[0]
+      harnessModel.value = provider && model ? formatHarnessModelLabel(model, provider) : ''
+      harnessApiBase.value = provider?.apiBase || ''
+      harnessHasKey.value = Boolean(provider?.apiKey && provider.apiKey.trim())
     }
     if (plugins.status === 'fulfilled' && Array.isArray(plugins.value)) {
       totalPluginCount.value = plugins.value.length

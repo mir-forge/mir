@@ -157,9 +157,18 @@
           :title="modelTitle"
           @change="onConfigSelect(modelOption.id, $event)"
         >
-          <option v-for="choice in modelChoices" :key="choice.value" :value="choice.value">
-            {{ choice.name }}
-          </option>
+          <template v-for="(group, groupIndex) in modelGroups" :key="group.label ?? `flat-${groupIndex}`">
+            <optgroup v-if="group.label" :label="group.label">
+              <option v-for="choice in group.options" :key="choice.value" :value="choice.value">
+                {{ choice.name }}
+              </option>
+            </optgroup>
+            <template v-else>
+              <option v-for="choice in group.options" :key="choice.value" :value="choice.value">
+                {{ choice.name }}
+              </option>
+            </template>
+          </template>
         </select>
       </label>
 
@@ -445,6 +454,32 @@ const modelOption = computed<SelectOption | undefined>(() =>
   selectOptions.value.find((option) => option.category === 'model')
 )
 const modelChoices = computed<SelectChoice[]>(() => (modelOption.value ? choicesOf(modelOption.value) : []))
+/** 按供应商分组的模型选项（optgroup），协议已支持 group 字段 */
+const modelGroups = computed<Array<{ label?: string; options: SelectChoice[] }>>(() => {
+  const groups: Array<{ label?: string; options: SelectChoice[] }> = []
+  let flat: SelectChoice[] = []
+  const flushFlat = (): void => {
+    if (flat.length > 0) {
+      groups.push({ options: flat })
+      flat = []
+    }
+  }
+  for (const choice of modelChoices.value) {
+    if (!choice.group) {
+      flat.push(choice)
+      continue
+    }
+    flushFlat()
+    const last = groups[groups.length - 1]
+    if (last && last.label === choice.group) {
+      last.options.push(choice)
+    } else {
+      groups.push({ label: choice.group, options: [choice] })
+    }
+  }
+  flushFlat()
+  return groups
+})
 /** 完整模型名（含 id / 提供商）——下拉宽度有限，悬停时用 title 显示全称 */
 const modelTitle = computed(() => {
   const current = modelOption.value?.currentValue
