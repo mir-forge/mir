@@ -20,6 +20,7 @@ import type { ImageContent } from '@earendil-works/pi-ai/compat'
 import type { AcpStepMetrics } from '../shared/acp'
 import type { HarnessConfig } from '../shared/harness'
 import { resolveHarnessModel } from '../shared/harness'
+import { resolveBundledBashFromEnv } from '../shared/shellPaths'
 import type { SessionMcpRegistry } from './mcp'
 import { loadPluginSkillPaths } from './pluginContext'
 import { createHostTools, remoteSessionPromptSection } from './hostTools'
@@ -387,6 +388,12 @@ export function buildCustomTools(options: BuildCustomToolsOptions): ToolDefiniti
   }
 
   // 本地会话：保持现状（Pi 内置工具定义 + 默认本地 operations）。
+  // Windows：把 bash 工具指向内置 Git Bash（主进程通过 MIR_BUNDLED_BASH 透传路径）。
+  // pi 的 getShellConfig(customShellPath) 会校验路径存在，并给 Git Bash 走
+  // `commandTransport: 'env'`（PI_BASH_COMMAND）以规避 Cygwin 8KB argv 截断 —— 只要
+  // 传的是 bin/bash.exe，这套逻辑自动生效；传 undefined 则退回 pi 自己的探测
+  // （Program Files\\Git\\bin\\bash.exe → git on PATH → bash on PATH）。
+  const bashShellPath = resolveAgentBashShellPath()
   return [
     pi.createReadToolDefinition(cwd) as unknown as ToolDefinition,
     pi.createGrepToolDefinition(cwd) as unknown as ToolDefinition,
@@ -394,10 +401,24 @@ export function buildCustomTools(options: BuildCustomToolsOptions): ToolDefiniti
     pi.createLsToolDefinition(cwd) as unknown as ToolDefinition,
     wrapWithPermission(pi.createEditToolDefinition(cwd), checkPermission),
     wrapWithPermission(pi.createWriteToolDefinition(cwd), checkPermission),
-    wrapWithPermission(pi.createBashToolDefinition(cwd), checkPermission),
+    wrapWithPermission(
+      pi.createBashToolDefinition(cwd, bashShellPath ? { shellPath: bashShellPath } : undefined),
+      checkPermission
+    ),
     ...mcpTools,
     ...handoffTools
   ]
+}
+
+/**
+ * Windows 上给 pi 的 bash 工具指定 shell 路径（内置 Git Bash）；其他平台返回 undefined。
+ *
+ * 路径由主进程在 spawn agent 子进程时解析并写进 MIR_BUNDLED_BASH（agent 进程是
+ * ELECTRON_RUN_AS_NODE 的纯 Node，拿不到 app.getAppPath()/process.resourcesPath）。
+ */
+function resolveAgentBashShellPath(): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  return resolveBundledBashFromEnv(process.env) ?? undefined
 }
 
 function buildMcpCustomTools(

@@ -63,6 +63,11 @@ export function resolveNodePtyHelperPath(
   nodePtyDir: string,
   exists: (p: string) => boolean = fs.existsSync
 ): HelperProbe {
+  // Windows 走 ConPTY（conpty.dll / OpenConsole.exe），node-pty 在 win32 上根本没有
+  // spawn-helper；在这里复刻 POSIX 算术只会算出一条永远不存在的路径，把错误文案指错方向。
+  if (process.platform === 'win32') {
+    return { helperPath: '', nativeDir: `../prebuilds/win32-${process.arch}/`, poisoned: false }
+  }
   const libDir = join(nodePtyDir, 'lib')
   const nativeDir =
     NATIVE_DIRS.find((d) => exists(resolve(libDir, d, 'pty.node'))) ?? NATIVE_DIRS[FALLBACK_NATIVE_DIR_INDEX]

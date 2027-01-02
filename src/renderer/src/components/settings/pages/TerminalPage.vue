@@ -54,7 +54,7 @@
           type="text"
           class="tm-text"
           :value="settings.terminalShell"
-          placeholder="/bin/zsh"
+          :placeholder="shellPlaceholder"
           spellcheck="false"
           @change="onShellInput"
         />
@@ -119,13 +119,24 @@ const settingsStore = useSettingsStore()
 const settings = computed(() => settingsStore.settings)
 const defaults = settingsStore.defaults
 
-type ShellPresetId = 'zsh' | 'bash' | 'fish' | 'custom'
+type ShellPresetId = 'zsh' | 'bash' | 'fish' | 'gitbash' | 'powershell' | 'cmd' | 'custom'
 
-const SHELL_PRESETS: Array<{ id: Exclude<ShellPresetId, 'custom'>; path: string }> = [
-  { id: 'zsh', path: '/bin/zsh' },
-  { id: 'bash', path: '/bin/bash' },
-  { id: 'fish', path: '/usr/bin/fish' }
-]
+const IS_WIN = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent)
+
+// 预设按平台区分：Windows 上没有 /bin/zsh、/usr/bin/fish，只有 Git Bash / PowerShell / cmd。
+const SHELL_PRESETS: Array<{ id: Exclude<ShellPresetId, 'custom'>; path: string }> = IS_WIN
+  ? [
+      { id: 'gitbash', path: 'C:\\Program Files\\Git\\bin\\bash.exe' },
+      { id: 'powershell', path: 'powershell.exe' },
+      { id: 'cmd', path: 'cmd.exe' }
+    ]
+  : [
+      { id: 'zsh', path: '/bin/zsh' },
+      { id: 'bash', path: '/bin/bash' },
+      { id: 'fish', path: '/usr/bin/fish' }
+    ]
+
+const shellPlaceholder = IS_WIN ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/zsh'
 
 const availability = ref<Record<string, boolean>>({})
 
@@ -174,8 +185,12 @@ function onFontSizeInput(e: Event) {
 }
 
 onMounted(async () => {
+  // 只探测绝对路径：Windows 预设里的 `powershell.exe` / `cmd.exe` 是裸命令名（走 PATH 解析），
+  // 拿它去 exists() 只会得到 false，把可用预设误标成禁用。
+  const probe = (p: string): boolean => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)
   const results = await Promise.all(
     SHELL_PRESETS.map(async (p) => {
+      if (!probe(p.path)) return [p.path, true] as const
       try {
         return [p.path, await window.electronAPI.exists(p.path)] as const
       } catch {

@@ -7,6 +7,8 @@
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
+import { MIR_BUNDLED_BASH_ENV, resolveBundledMingitInApp } from '../../shared/shellPaths'
+import { terminateChildProcess } from '../processTree'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import { app } from 'electron'
@@ -132,6 +134,20 @@ function buildEnv(agent: AcpAgentConfig): NodeJS.ProcessEnv {
   if (env.ELECTRON_RUN_AS_NODE === '1') {
     env.NODE_PATH = buildAugmentedNodePath(env.NODE_PATH)
   }
+  // Windows：把内置 Git Bash（PortableGit 的 bin/bash.exe）路径透传给 agent 子进程。
+  // agent 进程是 ELECTRON_RUN_AS_NODE=1 的纯 Node，没有 electron app、拿不到 resourcesPath，
+  // 只能由主进程解析好再传（pi 的 createBashToolDefinition({ shellPath }) 会用它）。
+  if (process.platform === 'win32') {
+    try {
+      const bundled = resolveBundledMingitInApp({
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath()
+      })
+      if (bundled?.bash) env[MIR_BUNDLED_BASH_ENV] = bundled.bash
+    } catch {
+      // app 不可用（单测 / 非 Electron 环境）时跳过：agent 侧会回退到 pi 自己的 Git Bash 探测
+    }
+  }
   return env
 }
 
@@ -214,21 +230,9 @@ export function spawnAgentProcess(agent: AcpAgentConfig, options: SpawnAgentOpti
       if (!child.pid) return
       if (settled || child.exitCode !== null || child.signalCode !== null) return
 
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // 进程可能已消失
-      }
-
-      const timer = setTimeout(() => {
-        if (settled || child.exitCode !== null || child.signalCode !== null) return
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // 同上
-        }
-      }, KILL_GRACE_MS)
-      timer.unref?.()
+      // Windows 上 `shell: true` 起的是 cmd.exe，只 kill 直接子进程会把真正的 agent
+      // 留成孤儿 → 交给 terminateChildProcess（win32 走 taskkill /T /F 收整棵树）。
+      terminateChildProcess(child, KILL_GRACE_MS)
     }
   }
 }

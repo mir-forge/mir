@@ -3,6 +3,9 @@ import { dirname, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { WebContents } from 'electron'
 import { app } from 'electron'
+import type { BundledMingitPaths } from '../shared/shellPaths'
+import { bundledMingitShell, resolveBundledMingitInApp } from '../shared/shellPaths'
+import { buildPtyEnv, resolvePtyShell } from './ptyShell'
 import { describePath, probePath, resolveNodePtyHelperPath } from './ptyHelperPath'
 
 interface PtySession {
@@ -126,14 +129,29 @@ function teardownPty(proc: IPty): void {
   }
 }
 
-function resolveShell(shellPath?: string): string {
-  if (shellPath && shellPath.trim()) {
-    try {
-      if (fs.existsSync(shellPath) && fs.statSync(shellPath).isFile()) return shellPath
-    } catch {}
+/**
+ * 内置 PortableGit（Windows 打包版才带）。拿不到就是 null —— 终端回退到 PowerShell / cmd，
+ * POSIX 侧完全不看它。
+ */
+function resolveBundledGit(): BundledMingitPaths | null {
+  if (process.platform !== 'win32') return null
+  try {
+    return resolveBundledMingitInApp({
+      resourcesPath: process.resourcesPath,
+      appPath: app.getAppPath()
+    })
+  } catch {
+    return null
   }
-  if (process.platform === 'win32') return 'powershell.exe'
-  return process.env.SHELL || '/bin/zsh'
+}
+
+/** 用户自定义 shell 是否是个真实存在的文件（原实现的语义，保持逐字一致）。 */
+function userShellFileExists(target: string): boolean {
+  try {
+    return fs.existsSync(target) && fs.statSync(target).isFile()
+  } catch {
+    return false
+  }
 }
 
 // Broadcast to the owning webContents only (guarded), so a destroyed window
@@ -148,19 +166,25 @@ export function createPtyProcess(id: string, cwd: string, shellPath?: string, se
   // Same tab id re-created (e.g. restart) — make sure the old process dies.
   closePtyProcess(id)
 
-  const shell = resolveShell(shellPath)
-  const env = { ...process.env } as { [key: string]: string }
-  // Force UTF-8 so zsh correctly calculates CJK character widths (2 cols each).
-  // LC_ALL overrides per-category LC_* and LANG — profile files can't clobber it.
-  env.LC_ALL = 'en_US.UTF-8'
-  env.LANG = 'en_US.UTF-8'
-  env.LC_CTYPE = 'en_US.UTF-8'
+  // Windows：内置 Git Bash → PowerShell → cmd（见 ptyShell.resolvePtyShell）；
+  // POSIX：用户自定义 shell → $SHELL → /bin/zsh，参数恒为 ['-l']（与重构前一致）。
+  const bundledGit = resolveBundledGit()
+  const choice = resolvePtyShell({
+    platform: process.platform,
+    userShell: shellPath,
+    bundledShell: bundledGit ? bundledMingitShell(bundledGit) : null,
+    envShell: process.env.SHELL,
+    systemRoot: process.env.SystemRoot,
+    fileExists: userShellFileExists
+  })
+  const shell = choice.shell
+  const env = buildPtyEnv({ platform: process.platform, baseEnv: process.env, bundled: bundledGit })
 
   let pty: NodePtyModule
   let proc: IPty
   try {
     pty = getPty()
-    proc = pty.spawn(shell, ['-l'], {
+    proc = pty.spawn(shell, choice.args, {
       name: 'xterm-256color',
       cols: 80,
       rows: 24,
@@ -181,8 +205,10 @@ export function createPtyProcess(id: string, cwd: string, shellPath?: string, se
     // node-pty 整体加载失败时（getPty() 自己抛错）根本不存在「它会去 spawn 的 helper」
     // 可言：ptyModuleDir 还是 '<not loaded>'，再跑一遍 helperPath 算术只会拼出
     // /…/<not loaded>/prebuilds/… 这种假路径噪声，把真正的加载错误挤到后面。
+    // Windows 走 ConPTY，没有 spawn-helper（node-pty 用 conpty.dll / OpenConsole.exe），
+    // 跑一遍 POSIX helper 算术只会把 /…/<not loaded>/prebuilds/… 这种假路径塞进错误文案。
     const ptyLoaded = ptyModuleDir !== '<not loaded>'
-    const helper = ptyLoaded ? resolveNodePtyHelperPath(ptyModuleDir) : null
+    const helper = ptyLoaded && process.platform !== 'win32' ? resolveNodePtyHelperPath(ptyModuleDir) : null
     const detail =
       `message=${e?.message ?? String(err)} ` +
       `errno=${helper ? probePath(helper.helperPath).errno : '-'} ` +

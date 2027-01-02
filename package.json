@@ -58,6 +58,7 @@
     "webview-throttle:selftest": "node scripts/webview-throttle-selftest.mjs",
     "browser-downloads:selftest": "node scripts/browser-downloads-selftest.mjs",
     "browser-downloads-engine:selftest": "node scripts/browser-downloads-engine-selftest.mjs",
+    "pty-shell:selftest": "node scripts/pty-shell-selftest.mjs",
     "pty-spawn:selftest": "node scripts/pty-spawn-selftest.mjs",
     "pty-spawn:selftest-mutation": "node scripts/pty-spawn-selftest-mutation.mjs",
     "acp-turn-timer:selftest": "node scripts/acp-turn-timer-selftest.mjs",

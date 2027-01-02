@@ -6,6 +6,7 @@
  */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
+import { terminateChildProcess } from '../../processTree'
 import type {
   CreateTerminalRequest,
   CreateTerminalResponse,
@@ -56,21 +57,9 @@ function appendOutput(state: TerminalState, chunk: string): void {
 function killTerminalProcess(state: TerminalState): void {
   const { child } = state
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
-  try {
-    child.kill('SIGTERM')
-  } catch {
-    return
-  }
-  const timer = setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // 进程已消失
-      }
-    }
-  }, KILL_GRACE_MS)
-  timer.unref?.()
+  // Windows 上 shell: true 起的是 cmd.exe：只 kill 直接子进程会留下孤儿（终端命令还在跑），
+  // 交给 terminateChildProcess（win32 走 taskkill /T /F）。
+  terminateChildProcess(child, KILL_GRACE_MS)
 }
 
 export async function createTerminal(

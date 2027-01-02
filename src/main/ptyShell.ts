@@ -1,0 +1,157 @@
+/**
+ * 内置终端的 shell 选择与环境构造（**纯函数，无 electron 依赖**）。
+ *
+ * 为什么单独成一个模块：Windows 分支（内置 Git Bash → PowerShell → cmd 的三级回退、
+ * ConPTY 参数、env 里的 MSYSTEM / PATH / 不设 LC_*）在 macOS 上根本跑不到，
+ * 抽成纯函数后 `scripts/pty-shell-selftest.mjs` 可以注入 `platform: 'win32'` 直接断言，
+ * 不必启动 Electron 也不必有一台 Windows 机器。
+ *
+ * POSIX 侧行为与重构前**完全一致**：自定义 shell 优先，否则 `$SHELL || /bin/zsh`，
+ * 参数 `['-l']`，并强制 LC_ALL / LANG / LC_CTYPE = en_US.UTF-8（zsh 靠它正确计算 CJK 宽度）。
+ */
+import * as fs from 'node:fs'
+import { join } from 'node:path'
+import type { BundledMingitPaths, BundledMingitShell } from '../shared/shellPaths'
+
+export type PtyShellKind = 'user' | 'bash' | 'powershell' | 'cmd' | 'posix'
+
+export interface PtyShellChoice {
+  shell: string
+  args: string[]
+  kind: PtyShellKind
+}
+
+export interface ResolvePtyShellInput {
+  platform: NodeJS.Platform
+  /** 用户在设置里配的自定义 shell 路径（settings.terminalShell） */
+  userShell?: string
+  /** 内置 PortableGit 的 bash / sh（缺包时为 null） */
+  bundledShell?: BundledMingitShell | null
+  /** POSIX 默认 shell：process.env.SHELL */
+  envShell?: string
+  /** Windows 系统根（process.env.SystemRoot），用于定位 powershell.exe */
+  systemRoot?: string
+  /** 存在性探测（单测可注入） */
+  fileExists?: (p: string) => boolean
+}
+
+function baseNameLower(p: string): string {
+  const seg = p.split(/[\\/]/).pop() ?? p
+  return seg.toLowerCase()
+}
+
+/** Windows 上按 shell 类型给参数（POSIX 的 `-l` 在 powershell / cmd 上是非法参数）。 */
+export function windowsShellArgs(shellPath: string): string[] {
+  const name = baseNameLower(shellPath)
+  if (name === 'bash.exe' || name === 'bash' || name === 'sh.exe' || name === 'sh') {
+    // Git Bash 的 `--login` 会读 /etc/profile 把 /usr/bin、/ucrt64/bin 放进 PATH；
+    // `-i` 保证交互式（提示符 / 补全 / job control）。
+    return ['--login', '-i']
+  }
+  if (name === 'powershell.exe' || name === 'powershell' || name === 'pwsh.exe' || name === 'pwsh') {
+    return ['-NoLogo']
+  }
+  return []
+}
+
+function findPowerShell(systemRoot: string | undefined, exists: (p: string) => boolean): string | null {
+  // 拿不到 SystemRoot 时无法判断，按「Windows 一定有 PowerShell」乐观回退（比直接掉到 cmd 好）。
+  if (!systemRoot) return 'powershell.exe'
+  const candidates = [
+    join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    join(systemRoot, 'Sysnative', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  ]
+  for (const candidate of candidates) {
+    if (exists(candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * 决定这个 PTY 用哪个 shell、带什么参数。
+ *
+ * 优先级：
+ *   1. 用户自定义 shell（存在即用）—— POSIX 传 `-l`，Windows 按 shell 类型给参数；
+ *   2. Windows：内置 Git Bash（`resources/mingit/bin/bash.exe`）→ PowerShell → cmd.exe；
+ *   3. POSIX：`$SHELL || /bin/zsh`，参数 `-l`（行为与重构前一致）。
+ */
+export function resolvePtyShell(input: ResolvePtyShellInput): PtyShellChoice {
+  const exists = input.fileExists ?? fs.existsSync
+  const userShell = input.userShell?.trim()
+  if (userShell && exists(userShell)) {
+    return {
+      shell: userShell,
+      args: input.platform === 'win32' ? windowsShellArgs(userShell) : ['-l'],
+      kind: 'user'
+    }
+  }
+  if (input.platform === 'win32') {
+    if (input.bundledShell?.path) {
+      return { shell: input.bundledShell.path, args: ['--login', '-i'], kind: 'bash' }
+    }
+    const ps = findPowerShell(input.systemRoot, exists)
+    if (ps) return { shell: ps, args: windowsShellArgs(ps), kind: 'powershell' }
+    return { shell: 'cmd.exe', args: [], kind: 'cmd' }
+  }
+  return { shell: input.envShell || '/bin/zsh', args: ['-l'], kind: 'posix' }
+}
+
+export interface BuildPtyEnvInput {
+  platform: NodeJS.Platform
+  baseEnv: NodeJS.ProcessEnv
+  /** 内置 PortableGit 路径（缺包时为 null） */
+  bundled?: BundledMingitPaths | null
+}
+
+function pathKeyOf(env: Record<string, string>): string {
+  // Windows 上进程环境里的键常常是 `Path` 而不是 `PATH`；新增一个 `PATH` 会出现
+  // 两个同名不同大小写的键，子进程读哪个完全看运气。
+  return Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+}
+
+function prependPathDirs(env: Record<string, string>, dirs: string[], delimiter: string): void {
+  const key = pathKeyOf(env)
+  const current = env[key] ?? ''
+  const parts = current.split(delimiter).filter(Boolean)
+  const additions = dirs.filter((d) => d && !parts.includes(d))
+  if (!additions.length) return
+  env[key] = [...additions, ...parts].join(delimiter)
+}
+
+/**
+ * 构造 PTY 子进程的环境变量。
+ *
+ * - POSIX：强制 UTF-8（LC_ALL / LANG / LC_CTYPE）—— 与重构前逐字一致；
+ * - Windows：**不设 LC_***（MSYS2 的 locale 不是 en_US.UTF-8，设了反而让 ls/git 报警告）；
+ *   改为给内置 Git 补上 MSYSTEM / CHERE_INVOKING / PATH（cmd + usr/bin 前置），
+ *   并保证 TERM 存在（ConPTY 下 node-pty 不会自动设 TERM）。
+ */
+export function buildPtyEnv(input: BuildPtyEnvInput): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(input.baseEnv)) {
+    if (typeof value === 'string') env[key] = value
+  }
+
+  if (input.platform !== 'win32') {
+    env.LC_ALL = 'en_US.UTF-8'
+    env.LANG = 'en_US.UTF-8'
+    env.LC_CTYPE = 'en_US.UTF-8'
+    return env
+  }
+
+  if (!env.TERM) env.TERM = 'xterm-256color'
+
+  const bundled = input.bundled
+  if (bundled?.present) {
+    // 这一版 PortableGit 的 MINGW 前缀是 ucrt64（/etc/msystem.d/UCRT64）。
+    // 不指定 MSYSTEM 时 /etc/msystem 会默认成 MSYS，/etc/profile 就不会把 /ucrt64/bin 放进 PATH。
+    if (!env.MSYSTEM) env.MSYSTEM = 'UCRT64'
+    // 让（可能存在的）/etc/profile 不要 cd 到 $HOME，保留用户点的目录。
+    if (!env.CHERE_INVOKING) env.CHERE_INVOKING = '1'
+    // 把内置 git 与 coreutils 放到 PATH 最前面：`git` / `ls` 等开箱可用，
+    // 同时不依赖 bin/bash.exe 启动器的内部 PATH 逻辑。
+    prependPathDirs(env, [bundled.cmdDir, bundled.usrBin], ';')
+  }
+
+  return env
+}

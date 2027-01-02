@@ -3,6 +3,9 @@ import type { Settings } from '../stores/settings'
 import type { SettingsRoute } from '../stores/ui'
 import { APP_ICON_SETTINGS, appIconLabelKey } from '@shared/appIcon'
 
+/** 渲染进程判断平台（Windows 上终端预设 / 占位符与 POSIX 不同） */
+const IS_WIN = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent)
+
 export type SettingControlKind = 'switch' | 'select' | 'number' | 'text' | 'link'
 
 export interface SettingSelectOption {
@@ -493,7 +496,8 @@ export const SETTINGS_REGISTRY: SettingRegistryItem[] = [
     descKey: 'settingsV2.terminal.shellDesc',
     settingKey: 'terminalShell',
     control: 'text',
-    placeholder: '/bin/zsh',
+    // Windows 上没有 /bin/zsh：占位符给 Git Bash 的典型路径
+    placeholder: IS_WIN ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/zsh',
     keywords: ['shell', 'zsh', 'bash', 'fish', 'zhongduan', 'zd', '终端', '命令行', '路径']
   },
   {

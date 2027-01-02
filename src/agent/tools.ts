@@ -17,6 +17,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import type { Dirent, Stats } from 'node:fs'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { TOOL_OUTPUT_LIMIT, readNumberArg, readStringArg } from './types'
+import { resolveBundledBashFromEnv } from '../shared/shellPaths'
 import type {
   ToolCallRequest,
   ToolContext,
@@ -510,8 +511,19 @@ async function runSearchFiles(
 
 /* -------------------------------- run_command ------------------------------- */
 
-/** 优先登录 shell（PATH 和用户终端一致）；没有 bash 的极简环境退回 POSIX sh */
+/**
+ * 优先登录 shell（PATH 和用户终端一致）；没有 bash 的极简环境退回 POSIX sh。
+ *
+ * Windows：`/bin/bash` 不存在 —— 优先用内置 Git Bash（主进程透传的 MIR_BUNDLED_BASH，
+ * 即 PortableGit 的 bin/bash.exe）；没有内置包时退回 PowerShell（bash 语法在 PS 下不一定
+ * 成立，但比直接 ENOENT 好，且属于「没装内置包」的降级路径）。
+ */
 function resolveShell(command: string): { command: string; args: string[] } {
+  if (process.platform === 'win32') {
+    const bundled = resolveBundledBashFromEnv(process.env)
+    if (bundled) return { command: bundled, args: ['-lc', command] }
+    return { command: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', command] }
+  }
   if (existsSync(BASH_PATH)) return { command: BASH_PATH, args: ['-lc', command] }
   return { command: SH_PATH, args: ['-c', command] }
 }

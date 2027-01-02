@@ -19,6 +19,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { REMOTE_EXT } from '../shared/remoteAgent'
+import { resolveBundledBashFromEnv } from '../shared/shellPaths'
 import type { RemoteRpc } from './remoteOps'
 
 /** 每个 `host_*` 工具描述的第一句（强制写明执行位置）。 */
@@ -85,6 +86,20 @@ export interface HostBashResult {
 }
 
 /**
+ * host_bash 用哪个 shell 跑命令。
+ *
+ * POSIX：`/bin/bash -lc`（与原实现一致）。
+ * Windows：`/bin/bash` 不存在 —— 用内置 Git Bash（主进程透传的 MIR_BUNDLED_BASH，
+ * 即 PortableGit 的 bin/bash.exe，启动器会自己设好 MSYSTEM/PATH）；没有内置包时退回
+ * PATH 上的 `bash`（用户自装 Git Bash 也能跑）。
+ */
+function resolveHostBashShell(): { command: string; args: string[] } {
+  if (process.platform !== 'win32') return { command: '/bin/bash', args: ['-lc'] }
+  const bundled = resolveBundledBashFromEnv(process.env)
+  return { command: bundled ?? 'bash', args: ['-lc'] }
+}
+
+/**
  * 在宿主机执行一条命令（**agent 进程本身就在宿主机上**，所以直接 spawn 即可）。
  * 流式输出回调给 `onData`，超限置 `truncated`，超时先 SIGINT 再 SIGKILL。
  */
@@ -104,7 +119,8 @@ export function execHostBash(
       reject(new Error('宿主机命令不能为空'))
       return
     }
-    const child = spawn('/bin/bash', ['-lc', command], {
+    const shell = resolveHostBashShell()
+    const child = spawn(shell.command, [...shell.args, command], {
       cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: process.env

@@ -1,0 +1,342 @@
+#!/usr/bin/env node
+/**
+ * 内置终端 shell 选择 / 环境构造 / 内置 PortableGit 路径解析的纯逻辑自测。
+ *
+ * 为什么需要它：`src/main/pty.ts` 的 Windows 分支（内置 Git Bash → PowerShell → cmd、
+ * ConPTY 参数、env 里的 MSYSTEM / PATH / 不设 LC_*）在 macOS 上永远跑不到 ——
+ * 而 macOS 是主要开发机。所以把这段逻辑抽成无 electron 依赖的纯函数
+ * （`src/main/ptyShell.ts` + `src/shared/shellPaths.ts`），这里用 esbuild 编译后
+ * 注入 `platform: 'win32'` 直接断言，不需要 Electron 也不需要 Windows 机器。
+ *
+ * 跑法：node scripts/pty-shell-selftest.mjs
+ */
+import { execFileSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+let failures = 0
+let checks = 0
+function ok(msg) {
+  checks += 1
+  console.log(`PASS  ${msg}`)
+}
+function bad(msg) {
+  checks += 1
+  failures += 1
+  console.error(`FAIL  ${msg}`)
+}
+function eq(actual, expected, msg) {
+  const a = JSON.stringify(actual)
+  const b = JSON.stringify(expected)
+  if (a === b) ok(msg)
+  else bad(`${msg}\n        期望 ${b}\n        实际 ${a}`)
+}
+
+// --- 用 esbuild 把真实源码编译成 cjs（与 pty-spawn-selftest 同一套路） -----------------
+const esbuildBin = path.join(repoRoot, 'node_modules', '.bin', 'esbuild')
+if (!fs.existsSync(esbuildBin)) {
+  console.error('找不到 esbuild（node_modules/.bin/esbuild），无法编译 TS 模块')
+  process.exit(1)
+}
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mir-pty-shell-'))
+const outFile = path.join(tmpDir, 'ptyShell.cjs')
+try {
+  execFileSync(
+    esbuildBin,
+    [
+      path.join(repoRoot, 'src/main/ptyShell.ts'),
+      '--bundle',
+      '--platform=node',
+      '--format=cjs',
+      `--outfile=${outFile}`
+    ],
+    { cwd: repoRoot, stdio: 'pipe' }
+  )
+} catch (e) {
+  console.error(`ptyShell.ts 编译失败: ${(e.stderr || e.message || '').toString().trim()}`)
+  process.exit(1)
+}
+const shellPathsOut = path.join(tmpDir, 'shellPaths.cjs')
+execFileSync(
+  esbuildBin,
+  [
+    path.join(repoRoot, 'src/shared/shellPaths.ts'),
+    '--bundle',
+    '--platform=node',
+    '--format=cjs',
+    `--outfile=${shellPathsOut}`
+  ],
+  { cwd: repoRoot, stdio: 'pipe' }
+)
+const { createRequire } = await import('node:module')
+const require = createRequire(import.meta.url)
+const ptyShell = require(outFile)
+const shellPaths = require(shellPathsOut)
+
+const existsNo = () => false
+const existsYes = () => true
+
+console.log('— 1. POSIX 行为不变（回归保护） —')
+eq(
+  ptyShell.resolvePtyShell({ platform: 'darwin', envShell: undefined, fileExists: existsNo }),
+  { shell: '/bin/zsh', args: ['-l'], kind: 'posix' },
+  'POSIX 默认：$SHELL 缺省 → /bin/zsh -l'
+)
+eq(
+  ptyShell.resolvePtyShell({ platform: 'darwin', envShell: '/bin/bash', fileExists: existsNo }),
+  { shell: '/bin/bash', args: ['-l'], kind: 'posix' },
+  'POSIX 默认：$SHELL=/bin/bash → /bin/bash -l'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'darwin',
+    envShell: '/bin/zsh',
+    userShell: '/opt/homebrew/bin/fish',
+    fileExists: existsYes
+  }),
+  { shell: '/opt/homebrew/bin/fish', args: ['-l'], kind: 'user' },
+  'POSIX 自定义 shell 优先，参数仍是 -l'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'darwin',
+    envShell: '/bin/zsh',
+    userShell: '/nope/missing',
+    fileExists: existsNo
+  }),
+  { shell: '/bin/zsh', args: ['-l'], kind: 'posix' },
+  'POSIX 自定义 shell 不存在 → 回退默认'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'linux',
+    envShell: '/bin/bash',
+    bundledShell: { path: '/app/resources/mingit/bin/bash.exe', kind: 'bash' },
+    fileExists: existsYes
+  }),
+  { shell: '/bin/bash', args: ['-l'], kind: 'posix' },
+  'POSIX 完全忽略 bundledShell（Windows 专用分支）'
+)
+
+console.log('— 2. Windows：内置 Git Bash 优先 —')
+const bundledBash = { path: 'C:\\MIR\\resources\\mingit\\bin\\bash.exe', kind: 'bash' }
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsYes
+  }),
+  { shell: bundledBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'win32 默认用内置 Git Bash，参数 --login -i（不是 POSIX 的 -l）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsYes
+  }),
+  {
+    shell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    args: ['-NoLogo'],
+    kind: 'user'
+  },
+  'win32 用户自定义 shell 优先于内置 bash，powershell 不带 -l 参数'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    userShell: 'C:\\nope\\missing.exe',
+    bundledShell: bundledBash,
+    systemRoot: 'C:\\Windows',
+    fileExists: (p) => p === bundledBash.path
+  }),
+  { shell: bundledBash.path, args: ['--login', '-i'], kind: 'bash' },
+  'win32 自定义 shell 不存在 → 回退内置 bash'
+)
+
+console.log('— 3. Windows：缺内置包时的回退链 —')
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    bundledShell: null,
+    systemRoot: 'C:\\Windows',
+    fileExists: (p) => /WindowsPowerShell/i.test(p)
+  }),
+  {
+    // 源码用 path.join 拼（在 Windows 上就是反斜杠；macOS 上跑这个自测时是正斜杠）
+    shell: path.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: ['-NoLogo'],
+    kind: 'powershell'
+  },
+  'win32 无内置 bash → 系统 PowerShell（-NoLogo）'
+)
+eq(
+  ptyShell.resolvePtyShell({
+    platform: 'win32',
+    bundledShell: null,
+    systemRoot: 'C:\\Windows',
+    fileExists: existsNo
+  }),
+  { shell: 'cmd.exe', args: [], kind: 'cmd' },
+  'win32 无内置 bash 且找不到 PowerShell → cmd.exe（无参数）'
+)
+eq(
+  ptyShell.resolvePtyShell({ platform: 'win32', bundledShell: null, systemRoot: undefined, fileExists: existsNo }),
+  { shell: 'powershell.exe', args: ['-NoLogo'], kind: 'powershell' },
+  'win32 拿不到 SystemRoot 时乐观回退 powershell.exe（不直接掉到 cmd）'
+)
+
+console.log('— 4. buildPtyEnv：POSIX 保持 UTF-8 强制，Windows 不设 LC_* —')
+const posixEnv = ptyShell.buildPtyEnv({
+  platform: 'darwin',
+  baseEnv: { PATH: '/usr/bin:/bin', SHELL: '/bin/zsh' },
+  bundled: null
+})
+eq(
+  [posixEnv.LC_ALL, posixEnv.LANG, posixEnv.LC_CTYPE],
+  ['en_US.UTF-8', 'en_US.UTF-8', 'en_US.UTF-8'],
+  'POSIX：LC_ALL / LANG / LC_CTYPE 仍是 en_US.UTF-8'
+)
+eq(posixEnv.PATH, '/usr/bin:/bin', 'POSIX：PATH 不被改写')
+
+const winBase = { Path: 'C:\\Windows\\System32;C:\\Windows', SHELL: '/bin/zsh' }
+const winEnv = ptyShell.buildPtyEnv({
+  platform: 'win32',
+  baseEnv: winBase,
+  bundled: {
+    root: 'C:\\MIR\\resources\\mingit',
+    present: true,
+    bash: 'C:\\MIR\\resources\\mingit\\bin\\bash.exe',
+    sh: null,
+    git: 'C:\\MIR\\resources\\mingit\\cmd\\git.exe',
+    cmdDir: 'C:\\MIR\\resources\\mingit\\cmd',
+    usrBin: 'C:\\MIR\\resources\\mingit\\usr\\bin',
+    mingwBin: 'C:\\MIR\\resources\\mingit\\mingw64\\bin'
+  }
+})
+eq(
+  [winEnv.LC_ALL, winEnv.LANG, winEnv.LC_CTYPE],
+  [undefined, undefined, undefined],
+  'win32：不设 LC_ALL / LANG / LC_CTYPE（MSYS2 没有 en_US.UTF-8 locale）'
+)
+eq(winEnv.MSYSTEM, 'UCRT64', 'win32：MSYSTEM=UCRT64（这一版 PortableGit 的 MINGW 前缀是 ucrt64）')
+eq(winEnv.CHERE_INVOKING, '1', 'win32：CHERE_INVOKING=1（别 cd 到 $HOME，保留用户目录）')
+eq(winEnv.TERM, 'xterm-256color', 'win32：TERM 补齐（ConPTY 下 node-pty 不会自动设）')
+eq(
+  winEnv.Path,
+  'C:\\MIR\\resources\\mingit\\cmd;C:\\MIR\\resources\\mingit\\usr\\bin;C:\\Windows\\System32;C:\\Windows',
+  'win32：内置 cmd + usr/bin 前置到原有 Path（大小写不敏感地复用同一个键）'
+)
+eq(
+  Object.keys(winEnv).filter((k) => k.toLowerCase() === 'path'),
+  ['Path'],
+  'win32：不产生 Path + PATH 两个键'
+)
+
+const winEnvNoBundled = ptyShell.buildPtyEnv({
+  platform: 'win32',
+  baseEnv: { PATH: 'C:\\Windows\\System32' },
+  bundled: null
+})
+eq(
+  [winEnvNoBundled.MSYSTEM, winEnvNoBundled.CHERE_INVOKING, winEnvNoBundled.PATH],
+  [undefined, undefined, 'C:\\Windows\\System32'],
+  'win32 无内置包：不注入 MSYSTEM / CHERE_INVOKING / 不改 PATH'
+)
+
+const winEnvUserMsystem = ptyShell.buildPtyEnv({
+  platform: 'win32',
+  baseEnv: { PATH: 'C:\\Windows', MSYSTEM: 'MINGW64', CHERE_INVOKING: '0' },
+  bundled: {
+    root: 'C:\\MIR\\resources\\mingit',
+    present: true,
+    bash: 'C:\\MIR\\resources\\mingit\\bin\\bash.exe',
+    sh: null,
+    git: null,
+    cmdDir: 'C:\\MIR\\resources\\mingit\\cmd',
+    usrBin: 'C:\\MIR\\resources\\mingit\\usr\\bin',
+    mingwBin: 'C:\\MIR\\resources\\mingit\\mingw64\\bin'
+  }
+})
+eq(
+  [winEnvUserMsystem.MSYSTEM, winEnvUserMsystem.CHERE_INVOKING],
+  ['MINGW64', '0'],
+  'win32：用户已设的 MSYSTEM / CHERE_INVOKING 不被覆盖'
+)
+
+console.log('— 5. windowsShellArgs —')
+eq(ptyShell.windowsShellArgs('C:\\MIR\\resources\\mingit\\bin\\bash.exe'), ['--login', '-i'], 'bash.exe → --login -i')
+eq(ptyShell.windowsShellArgs('C:\\MIR\\resources\\mingit\\bin\\sh.exe'), ['--login', '-i'], 'sh.exe → --login -i')
+eq(ptyShell.windowsShellArgs('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoLogo'], 'powershell.exe → -NoLogo')
+eq(ptyShell.windowsShellArgs('pwsh.exe'), ['-NoLogo'], 'pwsh.exe → -NoLogo')
+eq(ptyShell.windowsShellArgs('C:\\Windows\\System32\\cmd.exe'), [], 'cmd.exe → 无参数（-l 在 cmd 上非法）')
+
+console.log('— 6. shellPaths：内置 PortableGit 路径解析 —')
+const fakeResources = path.join(tmpDir, 'resources')
+const mingit = path.join(fakeResources, 'mingit')
+fs.mkdirSync(path.join(mingit, 'bin'), { recursive: true })
+fs.mkdirSync(path.join(mingit, 'cmd'), { recursive: true })
+fs.mkdirSync(path.join(mingit, 'usr', 'bin'), { recursive: true })
+fs.writeFileSync(path.join(mingit, 'bin', 'bash.exe'), '')
+fs.writeFileSync(path.join(mingit, 'cmd', 'git.exe'), '')
+fs.writeFileSync(path.join(mingit, 'usr', 'bin', 'sh.exe'), '')
+const resolved = shellPaths.resolveBundledMingit(fakeResources)
+eq(
+  [resolved.present, resolved.bash !== null, resolved.git !== null, resolved.sh !== null],
+  [true, true, true, true],
+  'resolveBundledMingit：bin/bash.exe、cmd/git.exe、usr/bin/sh.exe 都解析到'
+)
+eq(
+  shellPaths.resolveBundledMingitShell(fakeResources),
+  { path: path.join(mingit, 'bin', 'bash.exe'), kind: 'bash' },
+  'resolveBundledMingitShell：优先 bash（kind=bash）'
+)
+eq(
+  shellPaths.resolveBundledMingitShellInApp({ appPath: tmpDir, resourcesPath: path.join(tmpDir, 'nope') }),
+  { path: path.join(mingit, 'bin', 'bash.exe'), kind: 'bash' },
+  'resolveBundledMingitShellInApp：打包路径缺失时回退 <appPath>/resources'
+)
+eq(
+  shellPaths.resolveBundledMingitInApp({ resourcesPath: fakeResources, appPath: '/nope' }).root,
+  mingit,
+  'resolveBundledMingitInApp：优先 resourcesPath（打包版）'
+)
+eq(
+  shellPaths.resolveBundledMingitInApp({ resourcesPath: '/nope', appPath: '/nope' }),
+  null,
+  '缺包时返回 null（不抛错）'
+)
+fs.rmSync(path.join(mingit, 'bin', 'bash.exe'))
+eq(
+  shellPaths.resolveBundledMingitShell(fakeResources),
+  { path: path.join(mingit, 'usr', 'bin', 'sh.exe'), kind: 'sh' },
+  'bash 缺失时回退 usr/bin/sh.exe（kind=sh）'
+)
+eq(
+  shellPaths.resolveBundledBashFromEnv({ MIR_BUNDLED_BASH: path.join(mingit, 'bin', 'bash.exe') }),
+  null,
+  'resolveBundledBashFromEnv：路径不存在时返回 null（过期环境变量不算数）'
+)
+fs.writeFileSync(path.join(mingit, 'bin', 'bash.exe'), '')
+eq(
+  shellPaths.resolveBundledBashFromEnv({ MIR_BUNDLED_BASH: path.join(mingit, 'bin', 'bash.exe') }),
+  path.join(mingit, 'bin', 'bash.exe'),
+  'resolveBundledBashFromEnv：存在即返回（agent 子进程侧拿内置 bash）'
+)
+eq(shellPaths.resolveBundledBashFromEnv({}), null, 'resolveBundledBashFromEnv：没设环境变量 → null')
+
+fs.rmSync(tmpDir, { recursive: true, force: true })
+
+console.log('')
+if (failures) {
+  console.error(`✗ pty-shell selftest 失败：${failures}/${checks} 项`)
+  process.exit(1)
+}
+console.log(`✓ pty-shell selftest 全部通过（${checks} 项）`)

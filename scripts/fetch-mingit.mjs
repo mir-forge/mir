@@ -1,26 +1,38 @@
 #!/usr/bin/env node
 /**
- * 下载 Git for Windows 的 MinGit 并解压到 `resources/mingit`（Windows 打包用）。
+ * 下载 Git for Windows 的 **PortableGit**、校验 sha256、解压、裁剪，落到 `resources/mingit`。
+ *
+ * 为什么是 PortableGit 而不是 MinGit：官方 MinGit zip 里**没有 bash.exe**（只有
+ * `usr/bin/sh.exe` = dash），而 Agent 的 bash 工具（pi 的 createBashToolDefinition）
+ * 需要真 bash；PortableGit 带 `bin/bash.exe`（Git Bash 启动器）+ coreutils。
+ * 目录名保留 `resources/mingit`（package.json extraResources / verify / shellPaths 的契约）。
  *
  * 设计取舍：
- *   - **二进制不入库**：解压后 ~123MB / 300+ 文件，进 git 只会把仓库撑爆；仓库里只保留
- *     脚本 + `scripts/mingit.lock.json`（版本 / URL / sha256 / 期望布局），按需下载。
- *   - **下载即校验**：先按 lock 里的 sha256 校验归档，再解压；解压后再核对期望布局
- *     （cmd/git.exe、usr/bin/sh.exe、LICENSE.txt 必须存在）。
- *   - **缓存**：归档落在 `.mingit-cache/`（已 gitignore），重复执行不会重复下载。
- *   - **原子替换**：先解到 `resources/mingit.tmp-<pid>` 校验通过后再替换目标目录，
- *     半途失败不会留下一个「看起来装好了」的半成品。
- *   - **GPLv2 合规**：MinGit 是 GPLv2，官方 zip 自带 LICENSE.txt；脚本额外生成
- *     `MIR-MINGIT-NOTICE.md`（版本 / 来源 / 源码获取链接 / 校验值），随 extraResources 进包。
+ *   - **二进制不入库**：解压裁剪后 ~350MB / 6700 文件，仓库只保留脚本 + lock
+ *     （`scripts/mingit.lock.json`：版本 / URL / sha256 / 期望布局）；
+ *   - **下载即校验**：先按 lock 的 sha256 + size 校验归档，再解压；
+ *   - **裁剪**：解压后按 `scripts/lib/mingit-prune.mjs` 删文档 / Tcl-Tk / git-gui / vim 帮助
+ *     等无用项（规则保守，见该文件），裁剪完再核对 requiredPaths，防止把 git / bash 剪坏；
+ *   - **原子替换**：先解到 `resources/mingit.tmp-<pid>`，校验通过后再替换目标目录；
+ *   - **GPLv2 合规**：官方归档自带 `LICENSE.txt`（强制校验存在），脚本另写
+ *     `MIR-MINGIT-NOTICE.md`（版本 / 来源 / 源码获取链接 / 校验值 / 裁剪说明）。
+ *
+ * 解压器：
+ *   - Windows：直接跑 PortableGit 自解压包（`-y -o<dir>`），不需要装 7-Zip；
+ *   - macOS / Linux：需要本机有 `7zz` / `7z` / `7za`（CI 只在 windows-latest 打包，
+ *     所以这不是运行时依赖）；本机验证时可以用 `MIR_MINGIT_7Z="npx -y 7z-wasm"`
+ *     之类的覆盖指定解压命令。
  *
  * 用法：
- *   node scripts/fetch-mingit.mjs                 # 需要时下载 + 解压（已装且校验值一致则跳过）
- *   node scripts/fetch-mingit.mjs --force         # 强制重新解压
- *   node scripts/fetch-mingit.mjs --verify-only   # 只校验已安装目录
- *   node scripts/fetch-mingit.mjs --print-paths   # 打印关键可执行文件路径后退出
- *   node scripts/fetch-mingit.mjs --archive <zip> # 用本地归档（不下载，仍校验 sha256）
- *   node scripts/fetch-mingit.mjs --dest <dir>    # 换解压目标（默认 lock.dest）
- *   node scripts/fetch-mingit.mjs --asset <key>   # 换 lock.assets 里的资产（默认 win32-x64）
+ *   node scripts/fetch-mingit.mjs                  # 需要时下载 + 解压 + 裁剪（已就位则跳过）
+ *   node scripts/fetch-mingit.mjs --force          # 强制重新解压
+ *   node scripts/fetch-mingit.mjs --no-prune       # 解压但不裁剪（调试裁剪规则用）
+ *   node scripts/fetch-mingit.mjs --verify-only    # 只校验已安装目录的 requiredPaths
+ *   node scripts/fetch-mingit.mjs --prune-only     # 只对已解压目录（--dest 或默认目标）应用裁剪
+ *   node scripts/fetch-mingit.mjs --print-paths    # 打印关键可执行文件路径后退出
+ *   node scripts/fetch-mingit.mjs --archive <file> # 用本地归档（不下载，仍校验 sha256）
+ *   node scripts/fetch-mingit.mjs --dest <dir>     # 换目标目录（默认 lock.dest）
+ *   node scripts/fetch-mingit.mjs --asset <key>    # 换 lock.assets 里的资产（默认 win32-x64）
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -29,17 +41,29 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
+import { formatPruneReport, measureTree, pruneTree } from './lib/mingit-prune.mjs'
 import { openZip } from './lib/zip.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const LOCK_PATH = path.join(ROOT, 'scripts', 'mingit.lock.json')
 
-const opts = { force: false, verifyOnly: false, printPaths: false, archive: null, dest: null, asset: 'win32-x64' }
+const opts = {
+  force: false,
+  verifyOnly: false,
+  printPaths: false,
+  pruneOnly: false,
+  noPrune: false,
+  archive: null,
+  dest: null,
+  asset: 'win32-x64'
+}
 for (let i = 2; i < process.argv.length; i += 1) {
   const arg = process.argv[i]
   if (arg === '--force') opts.force = true
   else if (arg === '--verify-only') opts.verifyOnly = true
   else if (arg === '--print-paths') opts.printPaths = true
+  else if (arg === '--prune-only') opts.pruneOnly = true
+  else if (arg === '--no-prune') opts.noPrune = true
   else if (arg === '--archive') opts.archive = process.argv[++i]
   else if (arg === '--dest') opts.dest = process.argv[++i]
   else if (arg === '--asset') opts.asset = process.argv[++i]
@@ -76,9 +100,9 @@ const cacheDir = path.join(ROOT, lock.cacheDir ?? '.mingit-cache')
 const stampPath = path.join(destDir, '.mir-mingit-stamp.json')
 
 const KEY_PATHS = {
+  bash: 'bin/bash.exe',
   git: 'cmd/git.exe',
   sh: 'usr/bin/sh.exe',
-  bash: 'bin/bash.exe',
   usrBin: 'usr/bin'
 }
 
@@ -86,17 +110,7 @@ function checkLayout(dir, { quiet = false } = {}) {
   const missingRequired = asset.requiredPaths.filter((rel) => !existsSync(path.join(dir, rel)))
   const missingOptional = (asset.optionalPaths || []).filter((rel) => !existsSync(path.join(dir, rel)))
   if (!quiet) {
-    for (const rel of missingOptional) {
-      if (rel === 'bin/bash.exe') {
-        // GitHub Actions 认 ::warning:: 注解；本地就是一条普通警告。
-        console.warn(
-          '::warning::resources/mingit/bin/bash.exe 不存在 —— 官方 MinGit zip 本身不含 bash（只有 usr/bin/sh.exe = dash）。' +
-            'Agent 的 bash 工具若需要真 bash，请改用 PortableGit-*-64-bit.7z.exe 或依赖系统安装的 Git Bash。'
-        )
-      } else {
-        console.warn(`::warning::可选路径缺失：${rel}`)
-      }
-    }
+    for (const rel of missingOptional) console.warn(`::warning::可选路径缺失：${rel}`)
   }
   return { missingRequired, missingOptional }
 }
@@ -118,8 +132,29 @@ function readStamp() {
   }
 }
 
+function shouldPrune() {
+  return asset.prune !== false && !opts.noPrune
+}
+
 if (opts.printPaths) {
   printPaths()
+  process.exit(0)
+}
+
+// --- 只裁剪（调试 / 本机验证用） --------------------------------------------------
+if (opts.pruneOnly) {
+  if (!existsSync(destDir)) {
+    console.error(`::error::prune-only 目标不存在：${destDir}`)
+    process.exit(1)
+  }
+  const result = pruneTree(destDir)
+  console.log(formatPruneReport(result))
+  const { missingRequired } = checkLayout(destDir)
+  if (missingRequired.length) {
+    console.error(`::error::裁剪后缺少必要文件：${missingRequired.join(', ')}（裁剪规则把运行时文件剪掉了）`)
+    process.exit(1)
+  }
+  log('prune ok')
   process.exit(0)
 }
 
@@ -154,7 +189,7 @@ function verifyArchive(filePath) {
   }
   const actual = sha256File(filePath)
   if (actual !== asset.sha256) {
-    throw new Error(`sha256 mismatch for ${path.basename(filePath)}:\n  got      ${actual}\n  expected ${asset.sha256}`)
+    throw new Error(`archive sha256 mismatch for ${path.basename(filePath)}:\n  got      ${actual}\n  expected ${asset.sha256}`)
   }
 }
 
@@ -173,7 +208,7 @@ async function downloadArchive(targetPath) {
     body.on('data', (chunk) => {
       received += chunk.length
       const now = Date.now()
-      if (total && now - lastLogged > 2000) {
+      if (total && now - lastLogged > 3000) {
         lastLogged = now
         log(`  ${(received / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MB`)
       }
@@ -212,51 +247,80 @@ try {
 }
 log(`sha256 ok: ${asset.sha256.slice(0, 16)}…`)
 
-// --- 解压（先到临时目录，校验通过再替换） ------------------------------------------
-function extract7zSfx(file, targetDir) {
-  // PortableGit 的 *.7z.exe 是 7z 自解压包：Windows 上可直接 `-y -o<dir>` 静默解压，
-  // 其他平台需要本机有 7z/7za/7zz。
-  if (process.platform === 'win32') {
+// --- 解压 ----------------------------------------------------------------------
+/** 找到可用的 7z 命令行（`MIR_MINGIT_7Z` 可覆盖，供本机非 Windows 验证用）。 */
+function resolve7zCommand() {
+  const override = process.env.MIR_MINGIT_7Z?.trim()
+  if (override) return override.split(/\s+/).filter(Boolean)
+  for (const bin of ['7zz', '7z', '7za']) {
+    const probe = spawnSync(bin, ['i'], { stdio: 'ignore' })
+    if (!probe.error) return [bin]
+  }
+  return null
+}
+
+function extractArchive(file, targetDir) {
+  if (asset.archive === 'zip') {
+    const zip = openZip(file)
+    const { files } = zip.extractTo(targetDir, { strip: asset.strip ?? 0 })
+    log(`extracted ${files} files (zip)`)
+    return
+  }
+  if (asset.archive !== '7z-sfx') throw new Error(`unsupported archive kind: ${asset.archive}`)
+
+  // Windows：PortableGit 的 *.7z.exe 是 7z 自解压包，可直接 `-y -o<dir>` 静默解压。
+  // 没有覆盖指定时优先走这条（CI 的 windows-latest 不需要装 7-Zip）。
+  if (process.platform === 'win32' && !process.env.MIR_MINGIT_7Z) {
     const r = spawnSync(file, ['-y', `-o${targetDir}`], { stdio: 'inherit' })
     if (r.status !== 0) throw new Error(`${path.basename(file)} self-extract failed with status ${r.status}`)
+    log('extracted (7z-sfx self-extractor)')
     return
   }
-  for (const bin of ['7zz', '7z', '7za']) {
-    const probe = spawnSync(bin, ['--help'], { stdio: 'ignore' })
-    if (probe.error) continue
-    const r = spawnSync(bin, ['x', '-y', `-o${targetDir}`, file], { stdio: 'inherit' })
-    if (r.status !== 0) throw new Error(`${bin} failed with status ${r.status}`)
-    return
+  const cmd = resolve7zCommand()
+  if (!cmd) {
+    throw new Error(
+      '解压 7z-sfx 需要 7z/7za/7zz（Windows 上可直接跑自解压 exe，无需 7z）。' +
+        '非 Windows 本机可设置 MIR_MINGIT_7Z（如 "npx -y 7z-wasm"）来指定解压命令。'
+    )
   }
-  throw new Error('解压 7z-sfx 需要 7z/7za/7zz（Windows 上可直接跑自解压 exe，无需 7z）')
+  const r = spawnSync(cmd[0], [...cmd.slice(1), 'x', '-y', `-o${targetDir}`, file], { stdio: 'inherit' })
+  if (r.error) throw new Error(`cannot run ${cmd.join(' ')}: ${r.error.message}`)
+  if (r.status !== 0) throw new Error(`${cmd.join(' ')} failed with status ${r.status}`)
+  log(`extracted (${cmd.join(' ')})`)
 }
 
 const tmpDir = `${destDir}.tmp-${process.pid}`
 rmSync(tmpDir, { recursive: true, force: true })
 mkdirSync(tmpDir, { recursive: true })
+let pruneSummary = null
 try {
-  if (asset.archive === 'zip') {
-    const zip = openZip(archivePath)
-    const { files } = zip.extractTo(tmpDir, { strip: asset.strip ?? 0 })
-    log(`extracted ${files} files`)
-  } else if (asset.archive === '7z-sfx') {
-    extract7zSfx(archivePath, tmpDir)
-    log('extracted (7z-sfx)')
+  extractArchive(archivePath, tmpDir)
+
+  if (shouldPrune()) {
+    const result = pruneTree(tmpDir)
+    pruneSummary = {
+      removedFiles: result.removedFiles,
+      removedBytes: result.removedBytes,
+      keptBytes: result.after.bytes,
+      keptFiles: result.after.files
+    }
+    console.log(formatPruneReport(result))
   } else {
-    throw new Error(`unsupported archive kind: ${asset.archive}`)
+    log('prune skipped (--no-prune)')
   }
 
   const { missingRequired } = checkLayout(tmpDir, { quiet: true })
   if (missingRequired.length) {
     throw new Error(
-      `解压后缺少必要文件：${missingRequired.join(', ')}（归档布局可能变了，请核对 scripts/mingit.lock.json）`
+      `解压后缺少必要文件：${missingRequired.join(', ')}（归档布局变了，或裁剪规则剪过头了 —— 核对 scripts/mingit.lock.json / scripts/lib/mingit-prune.mjs）`
     )
   }
 
-  // 写入 GPLv2 说明文件（LICENSE.txt 由官方 zip 自带，已在 requiredPaths 里强制校验）
+  // 写入 GPLv2 说明文件（LICENSE.txt 由官方归档自带，已在 requiredPaths 里强制校验）
   const licensePath = path.join(tmpDir, 'LICENSE.txt')
+  const kept = measureTree(tmpDir)
   const notice = [
-    '# Bundled component: Git for Windows MinGit',
+    '# Bundled component: Git for Windows PortableGit',
     '',
     `- Component : ${lock.component} (${asset.file})`,
     `- Version   : ${lock.version} (Git for Windows release ${lock.releaseTag})`,
@@ -264,10 +328,16 @@ try {
     `- License   : ${lock.license} — full text in LICENSE.txt (${existsSync(licensePath) ? `${statSync(licensePath).size} bytes, sha256 ${sha256File(licensePath).slice(0, 16)}…` : 'MISSING'})`,
     `- Archive   : ${asset.url}`,
     `- Archive sha256 : ${asset.sha256}`,
+    `- Bundled size : ${(kept.bytes / 1024 / 1024).toFixed(1)} MB / ${kept.files} files` +
+      (pruneSummary
+        ? ` (trimmed from ${((kept.bytes + pruneSummary.removedBytes) / 1024 / 1024).toFixed(1)} MB by removing docs, git-gui/gitk + Tcl/Tk, vim help/translations, file(1) magic)`
+        : ''),
     '',
     '## Source offer',
     '',
-    'MIR ships this MinGit build **unmodified**. Corresponding source code is available from upstream:',
+    'MIR ships this PortableGit build **unmodified** (only unused documentation, git-gui/gitk + Tcl/Tk,',
+    'vim help/translations and the file(1) magic database are removed). Corresponding source code is',
+    'available from upstream:',
     '',
     `- Git for Windows source at this release: ${lock.sourceTag}`,
     `- Git for Windows build scripts: ${lock.buildScripts}`,
@@ -286,6 +356,8 @@ try {
         file: asset.file,
         url: asset.url,
         sha256: asset.sha256,
+        pruned: Boolean(pruneSummary),
+        pruneRemovedBytes: pruneSummary?.removedBytes ?? 0,
         fetchedAt: new Date().toISOString()
       },
       null,

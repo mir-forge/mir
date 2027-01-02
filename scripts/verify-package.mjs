@@ -17,8 +17,9 @@
  *   3. 产物名 —— 没显式 artifactName 时 electron-builder 默认名带空格（`MIR 0.3.181.exe`），
  *      既不符合发布资产命名也不符合通道前缀约定；这里直接用 build 配置里的 artifactName
  *      展开出期望文件名，缺一个就红。
- *   4. 内置 MinGit（GPLv2）—— 必须真的被 extraResources 打进 resources/mingit，且
- *      随包带 LICENSE.txt；漏打 = 终端 / Agent 没 git，漏许可证 = 法律风险。
+ *   4. 内置 PortableGit（GPLv2，目录名沿用 resources/mingit）—— 必须真的被 extraResources
+ *      打进 resources/mingit，且随包带 LICENSE.txt；漏打 = 终端 / Agent 没 git 与 bash，
+ *      漏许可证 = 法律风险。
  *   5. node-pty conpty —— Windows 的终端走 conpty，conpty.dll / OpenConsole.exe 必须
  *      被 asarUnpack 解到磁盘（在 app.asar 里是起不来的）。
  *
@@ -139,10 +140,10 @@ function checkBuildConfig() {
   if (NSIS.allowToChangeInstallationDirectory !== true) err('build.nsis.allowToChangeInstallationDirectory 必须为 true')
   if (NSIS.deleteAppDataOnUninstall !== false) err('build.nsis.deleteAppDataOnUninstall 必须显式 false（卸载不能删用户数据）')
 
-  // 内置 MinGit 必须通过 extraResources 进 resources/mingit
+  // 内置 PortableGit 必须通过 extraResources 进 resources/mingit
   const extra = Array.isArray(WIN.extraResources) ? WIN.extraResources : []
   const hasMingit = extra.some((e) => e && e.from === 'resources/mingit' && e.to === 'mingit')
-  if (!hasMingit) err('build.win.extraResources 缺少 {from: "resources/mingit", to: "mingit"} —— Windows 包不会带内置 MinGit')
+  if (!hasMingit) err('build.win.extraResources 缺少 {from: "resources/mingit", to: "mingit"} —— Windows 包不会带内置 PortableGit')
 }
 
 checkBuildConfig()
@@ -300,23 +301,21 @@ function verifyWinPackage() {
   const res = path.join(unpacked, 'resources')
   if (!existsSync(path.join(res, 'app.asar'))) err('win-unpacked/resources/app.asar 不存在')
 
-  // 内置 MinGit（GPLv2）：git.exe / usr/bin/sh.exe 必须在，LICENSE.txt 必须随包
+  // 内置 PortableGit（GPLv2）：git 与 bash 都必须在，LICENSE.txt 必须随包
   const mingit = path.join(res, 'mingit')
   const mingitRequired = [
-    ['cmd/git.exe', 'git 本体'],
-    ['usr/bin/sh.exe', 'MSYS2 sh（终端 / Agent shell 依赖）']
+    ['bin/bash.exe', 'Git Bash 启动器（内置终端与 Agent bash 工具都靠它）'],
+    ['cmd/git.exe', 'git 启动器（git --version / 子命令分发）'],
+    ['ucrt64/bin/git.exe', 'git 本体'],
+    ['usr/bin/sh.exe', 'MSYS2 sh'],
+    ['etc/gitconfig', 'Git for Windows 系统级配置'],
+    ['LICENSE.txt', 'GPLv2 许可证全文（合规要求）']
   ]
   if (!existsSync(mingit)) {
     err('win-unpacked/resources/mingit 不存在 —— 打包前没有执行 node scripts/fetch-mingit.mjs（build.win.extraResources 配了 resources/mingit）')
   } else {
     for (const [rel, label] of mingitRequired) {
       if (!existsSync(path.join(mingit, rel))) err(`win-unpacked/resources/mingit/${rel} 缺失（${label}）`)
-    }
-    if (!existsSync(path.join(mingit, 'LICENSE.txt'))) {
-      err('win-unpacked/resources/mingit/LICENSE.txt 缺失 —— GPLv2 要求随二进制分发许可证全文')
-    }
-    if (!existsSync(path.join(mingit, 'bin/bash.exe'))) {
-      warn('win-unpacked/resources/mingit/bin/bash.exe 不存在：MinGit 官方 zip 本身不含 bash（只有 usr/bin/sh.exe = dash）。Agent 的 bash 工具要么改用 PortableGit，要么依赖系统安装的 Git Bash —— 见 E 块交付说明。')
     }
   }
 
