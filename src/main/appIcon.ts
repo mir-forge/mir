@@ -38,9 +38,17 @@ let currentSetting: AppIconSetting = APP_ICON_DEFAULT
 /** 幂等短路：同一取值重复应用（每次保存设置都会走一次）时直接返回。 */
 let lastAppliedId: string | null = null
 
-/** 把设置值解析成一张真实可用的图标：out/icons（热更可达）→ 回退 build/icons/256。 */
+/** 把设置值解析成一张真实可用的图标：Windows 优先 icons/win 铺满变体；其余走 out/icons（热更可达）→ 回退 build/icons/256。 */
 export function resolveAppIconImage(raw: unknown): NativeImage | null {
   const file = appIconFile(normalizeAppIcon(raw))
+  if (process.platform === 'win32') {
+    return (
+      loadIcon(join(getActiveOutRoot(), 'icons', 'win', file)) ??
+      loadIcon(join(__dirname, '../../build/icons/win', file)) ??
+      loadIcon(join(getActiveOutRoot(), 'icons', file)) ??
+      loadIcon(join(__dirname, '../../build/icons/256', file))
+    )
+  }
   return (
     loadIcon(join(getActiveOutRoot(), 'icons', file)) ??
     loadIcon(join(__dirname, '../../build/icons/256', file))

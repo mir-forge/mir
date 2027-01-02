@@ -338,8 +338,8 @@ try {
   const pkgSrc = read('package.json')
   const buildLine = /"build": "([^"]+)"/.exec(pkgSrc)?.[1] ?? ''
   check(
-    'package.json build 先同步图标再 electron-vite build + write-build-meta',
-    /^node scripts\/sync-app-icons\.mjs && electron-vite build && node scripts\/write-build-meta\.mjs$/.test(buildLine),
+    'package.json build 先生成 Windows 图标、再同步图标，然后 electron-vite build + write-build-meta',
+    /^node scripts\/build-win-icon\.mjs && node scripts\/sync-app-icons\.mjs && electron-vite build && node scripts\/write-build-meta\.mjs$/.test(buildLine),
     buildLine
   )
   check('package.json 注册 icons:sync 脚本', /"icons:sync": "node scripts\/sync-app-icons\.mjs"/.test(pkgSrc))
@@ -571,6 +571,30 @@ try {
       calls.setIcon.length === 2 &&
         calls.setIcon.every((c) => c.src === BLACK_SRC || c.src.endsWith('/outroot/icons/logo-black.png')),
       JSON.stringify(calls.setIcon)
+    )
+  }
+
+  // 场景 E：Windows 优先 icons/win 铺满变体；darwin 仍走 icons/
+  {
+    const winRoot = join(work, 'outroot-win')
+    mkdirSync(join(winRoot, 'icons', 'win'), { recursive: true })
+    writeFileSync(join(winRoot, 'icons', 'logo-black.png'), 'stub-black')
+    writeFileSync(join(winRoot, 'icons', 'win', 'logo-black.png'), 'stub-win-black')
+    const WIN_BLACK_SRC = join(winRoot, 'icons', 'win', 'logo-black.png')
+    const MAC_BLACK_SRC = join(winRoot, 'icons', 'logo-black.png')
+    const { mod, calls } = loadScenario({ platform: 'win32', packaged: true, root: winRoot })
+    mod.applyAppIconSetting('black')
+    check(
+      'E: win32 优先 out/icons/win/logo-black.png',
+      calls.setIcon.length === 2 && calls.setIcon.every((c) => c.src === WIN_BLACK_SRC),
+      JSON.stringify(calls.setIcon)
+    )
+    const { mod: macMod, calls: macCalls } = loadScenario({ platform: 'darwin', packaged: true, root: winRoot })
+    macMod.applyAppIconSetting('black')
+    check(
+      'E: darwin 仍取 out/icons/logo-black.png（不取 win 变体）',
+      macCalls.dock.length === 1 && macCalls.dock[0] === MAC_BLACK_SRC,
+      JSON.stringify(macCalls.dock)
     )
   }
 

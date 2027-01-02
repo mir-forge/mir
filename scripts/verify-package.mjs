@@ -144,6 +144,47 @@ function checkBuildConfig() {
   const extra = Array.isArray(WIN.extraResources) ? WIN.extraResources : []
   const hasMingit = extra.some((e) => e && e.from === 'resources/mingit' && e.to === 'mingit')
   if (!hasMingit) err('build.win.extraResources 缺少 {from: "resources/mingit", to: "mingit"} —— Windows 包不会带内置 git / bash')
+
+  // Windows 图标：必须是 .ico（build/icon.png 是 macOS 瓦片母版，图案只占 ~81.7%）且帧尺寸齐全
+  const winIcon = typeof WIN.icon === 'string' ? WIN.icon : ''
+  if (!winIcon) {
+    err('build.win.icon 未设置')
+  } else if (!winIcon.endsWith('.ico')) {
+    err(`build.win.icon 必须是 .ico 文件（当前：${winIcon}）—— 需要 Windows 铺满画布的派生图标`)
+  } else {
+    const iconPath = path.join(ROOT, winIcon)
+    if (!existsSync(iconPath)) {
+      err(`build.win.icon 指向的文件不存在：${winIcon}（先运行 node scripts/build-win-icon.mjs）`)
+    } else {
+      try {
+        const buf = readFileSync(iconPath)
+        if (buf.length < 6 || buf.readUInt16LE(0) !== 0 || buf.readUInt16LE(2) !== 1) {
+          err(`${winIcon} 不是合法 ICO（ICONDIR reserved/type 不符）`)
+        } else {
+          const count = buf.readUInt16LE(4)
+          if (count < 1 || buf.length < 6 + count * 16) {
+            err(`${winIcon} 的 ICONDIR 帧表不完整（count=${count}）`)
+          } else {
+            const widths = []
+            for (let i = 0; i < count; i++) {
+              const w = buf[6 + i * 16]
+              widths.push(w === 0 ? 256 : w)
+            }
+            const required = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+            const missing = required.filter((s) => !widths.includes(s))
+            if (missing.length) {
+              err(`${winIcon} 缺少帧尺寸 ${missing.join(', ')}（当前：${[...new Set(widths)].sort((a, b) => a - b).join(', ')}）`)
+            }
+            if (Math.max(...widths) < 256) {
+              err(`${winIcon} 最大帧只有 ${Math.max(...widths)}px（要求 ≥256）`)
+            }
+          }
+        }
+      } catch (error) {
+        err(`解析 ${winIcon} 失败：${String(error?.message ?? error)}`)
+      }
+    }
+  }
 }
 
 checkBuildConfig()
