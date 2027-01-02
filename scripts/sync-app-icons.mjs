@@ -22,6 +22,8 @@ const SRC_ICON_DIR = join(ROOT, 'build/icons')
 
 /** 运行期（Dock / 窗口图标）目标目录：out/icons（随 out/** 进 asar，也在热更 core 包内） */
 const RUNTIME_DIR = join(ROOT, 'out/icons')
+/** Windows 运行期图标（裁剪铺满版，scripts/build-win-icon.mjs 生成）目标目录 */
+const WIN_RUNTIME_DIR = join(ROOT, 'out/icons/win')
 /** 设置页缩略图目录（随源码进仓库，Vite 静态 import） */
 const THUMB_DIR = join(ROOT, 'src/renderer/src/assets/app-icons')
 
@@ -64,17 +66,22 @@ for (const name of names) {
   // 64px → 渲染层缩略图资产
   if (syncOne(join(SRC_ICON_DIR, '64', file), join(THUMB_DIR, file))) skipped++
   else copied++
+  // Windows 专属 256px 铺满变体 → out/icons/win：Windows 窗口 / 任务栏图标
+  if (syncOne(join(SRC_ICON_DIR, 'win', file), join(WIN_RUNTIME_DIR, file))) skipped++
+  else copied++
 }
 
-// 清掉 out/icons 里已不在色表内的陈旧变体（色表改过名时不留垃圾）
+// 清掉 out/icons 与 out/icons/win 里已不在色表内的陈旧变体（色表改过名时不留垃圾）
 const expected = new Set(names.map((n) => `logo-${n}.png`))
-for (const entry of readdirSync(RUNTIME_DIR)) {
-  if (entry.startsWith('logo-') && !expected.has(entry)) {
-    rmSync(join(RUNTIME_DIR, entry))
-    console.log(`[app-icons] removed stale ${entry}`)
+for (const dir of [RUNTIME_DIR, WIN_RUNTIME_DIR]) {
+  for (const entry of readdirSync(dir)) {
+    if (entry.startsWith('logo-') && !expected.has(entry)) {
+      rmSync(join(dir, entry))
+      console.log(`[app-icons] removed stale ${entry}`)
+    }
   }
 }
 
 console.log(
-  `[app-icons] ${names.length} variants → out/icons (${names.length}) + src/renderer/src/assets/app-icons (${names.length})，新增/更新 ${copied}，跳过 ${skipped}`
+  `[app-icons] ${names.length} variants → out/icons (${names.length}) + out/icons/win (${names.length}) + src/renderer/src/assets/app-icons (${names.length})，新增/更新 ${copied}，跳过 ${skipped}`
 )
