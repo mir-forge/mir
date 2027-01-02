@@ -19,6 +19,16 @@ function sha256(data) {
   return crypto.createHash('sha256').update(data).digest('hex')
 }
 
+/**
+ * 归一化参与哈希的路径为 POSIX 分隔符。
+ * `path.relative` 在 Windows 上产出的反斜杠会让同一份源码算出与 macOS/Linux 不同的 runtimeHash，
+ * 导致 Windows 客户端与 CI 产出的 hot-manifest.json 对不上、无法走热更新。
+ * macOS/Linux 上 `path.sep === '/'`，此函数是恒等变换，不改变现有 hash。
+ */
+export function toPosixPath(p) {
+  return p.replace(/\\/g, '/')
+}
+
 function collectVendorFiles(outDir) {
   const results = []
   const assetsDir = path.join(outDir, 'renderer', 'assets')
@@ -92,7 +102,7 @@ export function computeRuntimeMetadata(rootDir = ROOT, outDir = OUT_DIR) {
   const bootstrapSharedPath = path.join(rootDir, 'src', 'shared', 'hotUpdate.ts')
   const bootstrapHashInput = [bootstrapSrcPath, bootstrapUtilsPath, bootstrapSharedPath]
     .filter((p) => fs.existsSync(p))
-    .map((p) => `${path.relative(rootDir, p)}:${sha256(fs.readFileSync(p))}`)
+    .map((p) => `${toPosixPath(path.relative(rootDir, p))}:${sha256(fs.readFileSync(p))}`)
     .join('\n')
   const bootstrapHash = sha256(bootstrapHashInput)
 

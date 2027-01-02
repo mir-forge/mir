@@ -19,7 +19,7 @@ import * as path from 'node:path'
 import * as zlib from 'node:zlib'
 import { createRequire } from 'node:module'
 import { buildHotBundle, createBinaryPatch, createTarBuffer } from './build-hot-bundle.mjs'
-import { computeRuntimeMetadata } from './write-build-meta.mjs'
+import { computeRuntimeMetadata, toPosixPath } from './write-build-meta.mjs'
 
 const require = createRequire(import.meta.url)
 const ROOT = process.cwd()
@@ -298,6 +298,22 @@ async function run() {
     const metaBootstrapChanged = computeRuntimeMetadata(fakeRoot, OUT_DIR)
     assert.notEqual(metaBase.runtimeHash, metaBootstrapChanged.runtimeHash, 'bootstrap change must change runtimeHash')
     console.log(`[PASS] 3. runtimeHash gate verified (${meta1.runtimeHash.slice(0, 12)})`)
+
+    // 3b. bootstrapHash 路径归一化：同一组源码路径在 mac('/')与 win('\\')下必须算出相同 hash，
+    // 且归一化在 POSIX 平台上是恒等变换（不改变现有 runtimeHash）
+    const bootFiles = ['src/main/bootstrap.ts', 'src/main/hotUpdateUtils.ts', 'src/shared/hotUpdate.ts']
+    const hashWith = (rels) =>
+      rels
+        .map((rel) => `${rel}:${sha256(fs.readFileSync(path.join(ROOT, ...rel.split('/'))))}`)
+        .join('\n')
+    const posixRels = bootFiles.map((rel) => toPosixPath(rel))
+    const winRels = bootFiles.map((rel) => toPosixPath(rel.split('/').join('\\')))
+    assert.deepEqual(winRels, posixRels, 'windows backslash paths must normalize to identical POSIX paths')
+    assert.equal(toPosixPath('src\\main\\bootstrap.ts'), 'src/main/bootstrap.ts', 'backslash must be normalized')
+    assert.equal(toPosixPath('src/main/bootstrap.ts'), 'src/main/bootstrap.ts', 'POSIX path must be unchanged')
+    assert.equal(hashWith(winRels), hashWith(posixRels), 'mac/win normalized bootstrapHash input must be identical')
+    assert.equal(sha256(hashWith(posixRels)), meta1.bootstrapHash, 'normalization must not change POSIX bootstrapHash')
+    console.log(`[PASS] 3b. bootstrapHash path normalization verified (${meta1.bootstrapHash.slice(0, 12)})`)
 
     // =========================================================================
     // 4 & 5. bootstrap 崩溃 2 次自动拉黑回滚 + 壳版本高于热更自动失效 + Ed25519 验签
