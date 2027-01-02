@@ -68,7 +68,13 @@ try {
 
   const gitMod = require(bundleOut)
 
-  const repoDir = join(work, 'test-repo')
+  /**
+ * Windows runner 默认 core.autocrlf=true：git checkout / discard 回写工作区时会把 LF 转成 CRLF，
+ * 断言按归一化后的内容比（git 索引里存的仍是 LF，语义没变）。
+ */
+const readText = (p) => readFileSync(p, 'utf8').replace(/\r\n/g, '\n')
+
+const repoDir = join(work, 'test-repo')
   mkdirSync(repoDir, { recursive: true })
   const runGit = (args) => execFileSync('git', args, { cwd: repoDir, stdio: 'pipe' }).toString('utf8')
 
@@ -116,7 +122,7 @@ try {
     writeFileSync(join(repoDir, 'a.txt'), 'modified\n')
     writeFileSync(join(repoDir, 'temp-untracked.txt'), 'trash\n')
     await gitMod.gitDiscardFiles(repoDir, ['a.txt', 'temp-untracked.txt'])
-    assert.strictEqual(readFileSync(join(repoDir, 'a.txt'), 'utf8'), 'line1\nline2\n')
+    assert.strictEqual(readText(join(repoDir, 'a.txt')), 'line1\nline2\n')
     assert.strictEqual(existsSync(join(repoDir, 'temp-untracked.txt')), false)
   })
 
@@ -126,7 +132,7 @@ try {
     const list = await gitMod.gitStashList(repoDir)
     assert.strictEqual(list.length, 1)
     assert.ok(list[0].message.includes('wip test'))
-    assert.strictEqual(readFileSync(join(repoDir, 'a.txt'), 'utf8'), 'line1\nline2\n')
+    assert.strictEqual(readText(join(repoDir, 'a.txt')), 'line1\nline2\n')
 
     await gitMod.gitStashApply(repoDir, 0)
     assert.strictEqual(readFileSync(join(repoDir, 'a.txt'), 'utf8'), 'stashed content\n')

@@ -1555,7 +1555,8 @@ try {
       String(sent[3][1].path)
     )
     await run({ pattern: 'x' }, { cwd: '/anchor/sub' })
-    check('P8-5 省略 path 时回落 ctx.cwd', sent[4][1].path === resolve('/anchor/sub'), String(sent[4][1].path))
+    // 省略 path 时 resolveRemoteGrepPath 直接原样返回 base（不 resolve）—— 期望值保持原样
+    check('P8-5 省略 path 时回落 ctx.cwd', sent[4][1].path === '/anchor/sub', String(sent[4][1].path))
     await run({ pattern: 'x', path: '/root/projects/demo/src' }, { cwd: '/anchor' })
     check(
       'P8-6 远程绝对路径原样透传（不被拼上锚点）',
