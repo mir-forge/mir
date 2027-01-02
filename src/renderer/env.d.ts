@@ -303,9 +303,13 @@ interface ElectronAPI {
   acpSetHarnessConfig: (
     config: import('@shared/harness').HarnessConfig
   ) => Promise<import('@shared/harness').HarnessConfigSnapshot>
+  acpPatchHarnessConfig: (
+    patch: import('@shared/harness').HarnessConfigPatch
+  ) => Promise<import('@shared/harness').HarnessConfigSnapshot>
   acpDiscoverHarnessModels: (params: {
     apiBase: string
     apiKey?: string
+    type?: string
   }) => Promise<import('@shared/harnessModels').HarnessModelDiscoveryResult>
   acpTestHarnessEndpoint: (
     payload: import('@shared/mcpProbe').HarnessEndpointTestPayload

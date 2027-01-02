@@ -596,9 +596,9 @@ function rankOf(option: SessionConfigOption): number {
 }
 
 /**
- * 推理强度属于「模型配置」的 Agent：它的 effort 由每个模型的配置决定，
- * 切换模型时 Agent 自己会重置，所以不套用也不记录用户上次的选择。
- * （其它 Agent 没有模型级配置，仍按旧行为记住 thought_level。）
+ * MIR Harness 的默认模型 = 设置页唯一真相（`defaultModel`），会话里临时切换只影响当前会话、
+ * 不写回也不套用「上次选择」；推理强度由每个模型的配置决定，切换模型时 Agent 自己重置。
+ * （其它 Agent 没有模型级配置，仍按旧行为记住 model / thought_level。）
  */
 const PER_MODEL_EFFORT_AGENTS = new Set(['mir-harness'])
 
@@ -606,8 +606,10 @@ function skipsRememberedOption(
   agentId: string,
   option: { id: string; category?: string | null }
 ): boolean {
+  if (!PER_MODEL_EFFORT_AGENTS.has(agentId)) return false
   const isEffort = option.id === 'thought_level' || option.category === 'thought_level'
-  return isEffort && PER_MODEL_EFFORT_AGENTS.has(agentId)
+  const isModel = option.id === 'model' || option.category === 'model'
+  return isEffort || isModel
 }
 
 /**
@@ -2416,14 +2418,18 @@ export async function setModel(sessionId: string, modelId: string): Promise<void
     })
     session.detail.configOptions = response.configOptions
     emitConfigUpdate(sessionId, response.configOptions)
-    rememberConfigValue(session.agentId, modelOption.id, modelId)
-    rememberModel(session.agentId, modelId)
+    if (!skipsRememberedOption(session.agentId, modelOption)) {
+      rememberConfigValue(session.agentId, modelOption.id, modelId)
+      rememberModel(session.agentId, modelId)
+    }
     return
   }
 
   if (typeof connection.unstable_setSessionModel === 'function') {
     await connection.unstable_setSessionModel({ sessionId, modelId })
-    rememberModel(session.agentId, modelId)
+    if (!PER_MODEL_EFFORT_AGENTS.has(session.agentId)) {
+      rememberModel(session.agentId, modelId)
+    }
     return
   }
 

@@ -6,8 +6,8 @@
  * - generateSessionTitleWithLlm：首轮正常结束后，异步调轻量模型把首问 + 助手首轮回复摘要
  *   提炼成 6~16 字的中文主题短标题；8 秒超时，失败静默保留兜底标题。
  */
-import { resolveHarnessModel } from '../../shared/harness'
-import type { HarnessConfig, HarnessModelConfig } from '../../shared/harness'
+import { findHarnessModel, harnessModelKey, resolveHarnessModel } from '../../shared/harness'
+import type { HarnessConfig } from '../../shared/harness'
 import { readHarnessConfig } from './harnessConfig'
 
 const TITLE_TIMEOUT_MS = 8_000
@@ -110,32 +110,45 @@ export function sanitizePromptForTitle(raw: string): string {
 
 /**
  * 选择最适合生成短标题的轻量模型：
- * 1. 若有显式可用 model/models 且含 flash / mini / lite / haiku / fast / nano / small 等轻量模型，优先使用同 apiBase/apiKey 有效的它；
- * 2. 否则使用当前默认配置的 `config.model`（或其首个可用模型）。
+ * 1. 若有显式可用模型（复合键 providerId::modelId）且含 flash / mini / lite / haiku / fast / nano / small 等轻量模型，优先使用它；
+ * 2. 否则遍历所有启用供应商的模型，挑出有 apiBase / apiKey 的轻量模型；
+ * 3. 都不满足时回落统一解析入口 `resolveHarnessModel` 的默认模型。
  */
-function pickLightweightHarnessModel(config: HarnessConfig, preferredModelId?: string) {
-  const candidates: HarnessModelConfig[] = []
-  if (preferredModelId) {
-    const found = config.models.find((m) => m.id === preferredModelId)
-    if (found) candidates.push(found)
+function pickLightweightHarnessModel(config: HarnessConfig, preferredModelKey?: string) {
+  const entries: Array<{ key: string; id: string }> = []
+  for (const provider of config.providers) {
+    if (!provider.enabled) continue
+    for (const model of provider.models) {
+      if (!model.id.trim()) continue
+      entries.push({ key: harnessModelKey(provider.id, model.id), id: model.id })
+    }
+  }
+
+  const candidates: Array<{ key: string; id: string }> = []
+  if (preferredModelKey) {
+    const found = findHarnessModel(config, preferredModelKey)
+    if (found && found.provider.enabled) {
+      const key = harnessModelKey(found.provider.id, found.model.id)
+      if (!candidates.some((c) => c.key === key)) candidates.push({ key, id: found.model.id })
+    }
   }
 
   const lightKeywords = /(flash|mini|lite|haiku|fast|nano|small|turbo|8b|7b|chat)/i
   const nonReasoner = (id: string) => !/(reasoner|r1|thinking|opus|o1|o3)/i.test(id)
 
-  const sorted = [...config.models].sort((a, b) => {
+  const sorted = [...entries].sort((a, b) => {
     const aLight = lightKeywords.test(a.id) && nonReasoner(a.id) ? 0 : nonReasoner(a.id) ? 1 : 2
     const bLight = lightKeywords.test(b.id) && nonReasoner(b.id) ? 0 : nonReasoner(b.id) ? 1 : 2
     return aLight - bLight
   })
 
   for (const m of sorted) {
-    if (!candidates.some((c) => c.id === m.id)) candidates.push(m)
+    if (!candidates.some((c) => c.key === m.key)) candidates.push(m)
   }
 
-  const baseDefault = resolveHarnessModel(config, preferredModelId || config.model)
+  const baseDefault = resolveHarnessModel(config, preferredModelKey || '')
   for (const c of candidates) {
-    const resolved = resolveHarnessModel(config, c.id)
+    const resolved = resolveHarnessModel(config, c.key)
     if (resolved.apiBase && resolved.apiKey) return resolved
   }
   return baseDefault

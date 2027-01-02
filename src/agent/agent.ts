@@ -54,7 +54,15 @@ import type {
 import type { AcpStepMetrics, AcpTurnMetrics, AcpUsageMeta } from '../shared/acp'
 import type { HarnessConfig } from '../shared/harness'
 import { formatExactNumber, formatTokenCount } from '../shared/tokenFormat'
-import { loadHarnessConfig, modelChoices, resolveModelForSession } from './config'
+import { HARNESS_REASONING_EFFORTS, harnessProviderNeedsApiKey } from '../shared/harness'
+import {
+  defaultModelChoiceValue,
+  loadHarnessConfig,
+  modelChoiceGroups,
+  modelChoices,
+  normalizeSessionModelKey,
+  resolveModelForSession
+} from './config'
 import { createOpenAiLlmClient } from './llm'
 import {
   deriveTitle,
@@ -164,13 +172,16 @@ const AVAILABLE_COMMANDS: AvailableCommand[] = [
   { name: 'status', description: '查看当前模型、推理强度、模式与历史条数' }
 ]
 
-/** 推理强度只有 high / max 两档（默认值来自模型配置，缺省 max） */
-const THOUGHT_LEVELS: readonly ThoughtLevel[] = ['high', 'max']
+/** 推理强度统一枚举：low / medium / high / xhigh / max（与模型配置 / Pi 内核逐档对齐） */
+const THOUGHT_LEVELS: readonly ThoughtLevel[] = HARNESS_REASONING_EFFORTS
 const THOUGHT_LEVEL_OPTIONS: { value: string; name: string }[] = [
-  { value: 'max', name: 'Max' },
-  { value: 'high', name: 'High' }
+  { value: 'low', name: 'Low' },
+  { value: 'medium', name: 'Medium' },
+  { value: 'high', name: 'High' },
+  { value: 'xhigh', name: 'XHigh' },
+  { value: 'max', name: 'Max' }
 ]
-const THOUGHT_LEVEL_DEFAULT: ThoughtLevel = 'max'
+const THOUGHT_LEVEL_DEFAULT: ThoughtLevel = 'high'
 
 const MODE_DEFINITIONS = [
   { id: 'readonly', name: '仅可查看', description: '仅允许读取与搜索，禁止修改文件或执行命令' },
@@ -597,8 +608,8 @@ export class HarnessAgent implements Agent {
   async authenticate(_params: AuthenticateRequest): Promise<AuthenticateResponse> {
     // 配置由 MIR 设置界面写文件，认证就是「重新读一遍配置，看看密钥有了没」
     const config = this.loadConfig('authenticate')
-    const resolved = resolveModelForSession(config, config.model)
-    if (!resolved.apiKey || !resolved.apiKey.trim()) {
+    const resolved = resolveModelForSession(config, defaultModelChoiceValue(config))
+    if (resolved.apiBase && harnessProviderNeedsApiKey(resolved.providerType) && (!resolved.apiKey || !resolved.apiKey.trim())) {
       throw new RequestError(AUTH_REQUIRED_CODE, '配置里仍然没有 API Key')
     }
     log('authenticate: API Key 已就绪')
@@ -611,9 +622,10 @@ export class HarnessAgent implements Agent {
     const cwd = requireWorkingDirectory(params.cwd)
     const config = this.loadConfig('session/new')
     // 每次新建会话都重新读配置：MIR 设置里改完，下一次新建就生效
-    this.requireApiKey(config)
+    const defaultModelKey = normalizeSessionModelKey(config, defaultModelChoiceValue(config))
+    this.requireApiKey(config, defaultModelKey)
 
-    const resolved = resolveModelForSession(config, config.model)
+    const resolved = resolveModelForSession(config, defaultModelKey)
     const now = Date.now()
     const session: HarnessSession = {
       sessionId: newSessionId(),
@@ -622,7 +634,7 @@ export class HarnessAgent implements Agent {
       updatedAt: now,
       messages: [],
       config: {
-        model: config.model,
+        model: resolved.key || defaultModelKey,
         thoughtLevel: resolved.reasoningEffort,
         mode: defaultMode(config)
       },
@@ -785,6 +797,8 @@ export class HarnessAgent implements Agent {
         throw new RequestError(INVALID_PARAMS_CODE, `未知的模型：${String(params.value)}`)
       }
       if (value !== session.config.model) {
+        // 会话切到缺 API Key 的 provider 时直接拦住（与 newSession / prompt 校验一致）
+        this.requireApiKey(config, value)
         // 切换模型时把推理强度重置成该模型自己的配置
         const resolved = resolveModelForSession(config, value)
         session.config = { ...session.config, model: value, thoughtLevel: resolved.reasoningEffort }
@@ -794,7 +808,7 @@ export class HarnessAgent implements Agent {
       }
     } else if (params.configId === 'thought_level') {
       if (!value || !THOUGHT_LEVELS.includes(value as ThoughtLevel)) {
-        throw new RequestError(INVALID_PARAMS_CODE, '推理强度只能是 high / max')
+        throw new RequestError(INVALID_PARAMS_CODE, '推理强度只能是 low / medium / high / xhigh / max')
       }
       if (value !== session.config.thoughtLevel) {
         session.config = { ...session.config, thoughtLevel: value as ThoughtLevel }
@@ -880,21 +894,32 @@ export class HarnessAgent implements Agent {
       ? [this.sessions.get(sessionId)].filter((session): session is HarnessSession => Boolean(session))
       : [...this.sessions.values()]
     const choices = modelChoices(config)
+    const defaultModelKey = normalizeSessionModelKey(config, defaultModelChoiceValue(config))
 
     for (const session of targets) {
-      // 配置里删掉了当前会话正在用的模型：收敛到新默认模型，避免带着未知值去请求
+      // 配置里删掉了当前会话正在用的模型（或它所在供应商被禁用）：收敛到新默认模型，避免带着死 id 去请求
       if (!choices.some((choice) => choice.value === session.config.model)) {
-        if (session.config.model !== config.model) {
-          session.config = { ...session.config, model: config.model }
+        const fallback = resolveModelForSession(config, defaultModelKey)
+        const nextModel = fallback.key || defaultModelKey
+        if (session.config.model !== nextModel) {
+          session.config = { ...session.config, model: nextModel }
           session.updatedAt = Date.now()
           await this.persist(session)
-          log(`session ${session.sessionId} 模型已失效，收敛到配置默认模型 ${config.model}`)
+          log(`session ${session.sessionId} 模型已失效，收敛到配置默认模型 ${nextModel}`)
+        }
+      }
+      // 让空闲会话立刻重注册 Pi provider 并切到新模型对象（忙碌会话在下一轮开头生效）
+      if (session.pi) {
+        try {
+          await session.pi.refreshFromConfig(config, session.config.model, session.config.thoughtLevel)
+        } catch (error) {
+          log(`session ${session.sessionId} Pi provider 热刷新失败：${describeError(error)}`)
         }
       }
       const configOptions = this.configOptionsFor(session, config)
       await this.emitQuiet(session, { sessionUpdate: 'config_option_update', configOptions })
     }
-    debug(`mir/config/reload sessions=${targets.length} model=${config.model}`)
+    debug(`mir/config/reload sessions=${targets.length} defaultModel=${defaultModelKey}`)
   }
 
   private async submitInput(params: Record<string, unknown>): Promise<{
@@ -1026,7 +1051,7 @@ export class HarnessAgent implements Agent {
 
     // 每轮都重新读配置：设置里刚改的 API Key / 模型地址立刻生效
     const config = this.loadConfig('session/prompt')
-    this.requireApiKey(config)
+    this.requireApiKey(config, session.config.model)
     const resolved = resolveModelForSession(config, session.config.model)
 
     // 模型不支持图片时降级成一句说明，避免把图片塞给会 400 的接口
@@ -1755,7 +1780,7 @@ export class HarnessAgent implements Agent {
       if (loaded.error) log(`配置解析失败（${loaded.path}）：${loaded.error}，已回落到默认值`)
       debug(
         `config(${context}) path=${loaded.path} exists=${loaded.exists} ` +
-          `model=${loaded.config.model} approval=${loaded.config.approvalMode} maxTurns=${loaded.config.maxTurns}`
+          `defaultModel=${defaultModelChoiceValue(loaded.config)} approval=${loaded.config.approvalMode} maxTurns=${loaded.config.maxTurns}`
       )
       return loaded.config
     } catch (error) {
@@ -1764,9 +1789,11 @@ export class HarnessAgent implements Agent {
     }
   }
 
-  /** 没配密钥时回 -32000：MIR 会走「需要认证」提示并打开设置 */
-  private requireApiKey(config: HarnessConfig): void {
-    const resolved = resolveModelForSession(config, config.model)
+  /** 没配密钥时回 -32000：MIR 会走「需要认证」提示并打开设置（按当前会话所选 provider 校验） */
+  private requireApiKey(config: HarnessConfig, modelKey: string): void {
+    const resolved = resolveModelForSession(config, modelKey)
+    if (!resolved.apiBase) return
+    if (!harnessProviderNeedsApiKey(resolved.providerType)) return
     if (!resolved.apiKey || !resolved.apiKey.trim()) {
       throw new RequestError(AUTH_REQUIRED_CODE, '需要先配置 MIR Harness 的 API Key', {
         authMethods: AUTH_METHODS
@@ -1789,10 +1816,8 @@ export class HarnessAgent implements Agent {
   ): HarnessSession {
     const cwd = pickSessionCwd(persisted.cwd, requestedCwd)
     const persistedConfig: Partial<SessionConfigValues> = persisted.config ?? {}
-    const model =
-      typeof persistedConfig.model === 'string' && persistedConfig.model.trim()
-        ? persistedConfig.model
-        : config.model
+    // 模型已被删除 / 供应商被禁用时回落到默认模型（不再带死 id）
+    const model = normalizeSessionModelKey(config, persistedConfig.model)
     const thoughtLevel = THOUGHT_LEVELS.includes(persistedConfig.thoughtLevel as ThoughtLevel)
       ? (persistedConfig.thoughtLevel as ThoughtLevel)
       : THOUGHT_LEVEL_DEFAULT
@@ -2026,6 +2051,11 @@ export class HarnessAgent implements Agent {
   }
 
   private configOptionsFor(session: HarnessSession, config: HarnessConfig): SessionConfigOption[] {
+    const groups = modelChoiceGroups(config)
+    const modelOptions =
+      groups.length > 0
+        ? groups.map((entry) => ({ group: entry.group, name: entry.group, options: entry.options }))
+        : modelChoices(config)
     return [
       {
         id: 'model',
@@ -2034,7 +2064,7 @@ export class HarnessAgent implements Agent {
         category: 'model',
         type: 'select',
         currentValue: session.config.model,
-        options: modelChoices(config)
+        options: modelOptions as Extract<SessionConfigOption, { type: 'select' }>['options']
       },
       {
         id: 'thought_level',

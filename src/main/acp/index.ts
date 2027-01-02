@@ -40,7 +40,7 @@ import type {
 } from '../../shared/acp'
 import { shouldClearUnreadOnSessionRemoved, unreadTurnFromEvent } from '../../shared/acpUnread'
 import type { UsageDashboardQuery, UsageDashboardSummary, UsageDimension } from '../../shared/usage'
-import type { HarnessConfigSnapshot } from '../../shared/harness'
+import type { HarnessConfigPatch, HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
 import type {
@@ -79,7 +79,7 @@ import {
   setUsageTaskResolver
 } from './usageLedger'
 import { getAcpConfig, restoreDefaultAgents, setAcpConfig } from './config'
-import { readHarnessConfig, saveHarnessConfig } from './harnessConfig'
+import { readHarnessConfig, saveHarnessConfig, saveHarnessConfigPatch } from './harnessConfig'
 import { getTraffic } from './connection'
 import { addAcpEventListener, setAcpEventSink } from './events'
 import {
@@ -334,16 +334,29 @@ export function registerAcpIpc(): void {
     void refreshHarnessSessionConfig()
     return snapshot
   })
+  // 按域 patch 保存（只覆盖 providers / memory 等指定域），消除多页面整份读改写互相覆盖
+  ipcMain.handle('acp:patch-harness-config', (_event, patch: HarnessConfigPatch): HarnessConfigSnapshot => {
+    const snapshot = saveHarnessConfigPatch(patch ?? {})
+    void refreshHarnessSessionConfig()
+    return snapshot
+  })
   // 设置界面填完接口地址后「从接口拉取模型」：主进程发请求，渲染器只负责合并列表。
   ipcMain.handle(
     'acp:discover-harness-models',
     async (
       _event,
-      params: { apiBase?: unknown; apiKey?: unknown } | undefined
+      params: { apiBase?: unknown; apiKey?: unknown; type?: unknown } | undefined
     ): Promise<HarnessModelDiscoveryResult> => {
       const apiBase = typeof params?.apiBase === 'string' ? params.apiBase : ''
       const apiKey = typeof params?.apiKey === 'string' && params.apiKey.trim() ? params.apiKey.trim() : undefined
-      return discoverHarnessModels({ apiBase, apiKey })
+      const providerType =
+        params?.type === 'openai-compat' ||
+        params?.type === 'anthropic' ||
+        params?.type === 'google' ||
+        params?.type === 'ollama'
+          ? params.type
+          : undefined
+      return discoverHarnessModels({ apiBase, apiKey, providerType })
     }
   )
 

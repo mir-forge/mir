@@ -62,7 +62,7 @@ import type {
   SessionConfigOption
 } from '@shared/acp'
 import type { UsageDashboardQuery, UsageDashboardSummary } from '@shared/usage'
-import type { HarnessConfig, HarnessConfigSnapshot } from '@shared/harness'
+import type { HarnessConfig, HarnessConfigPatch, HarnessConfigSnapshot } from '@shared/harness'
 import type { HarnessModelDiscoveryResult } from '@shared/harnessModels'
 import type {
   HarnessEndpointTestPayload,
@@ -505,9 +505,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   acpGetHarnessConfig: (): Promise<HarnessConfigSnapshot> => ipcRenderer.invoke('acp:get-harness-config'),
   acpSetHarnessConfig: (config: HarnessConfig): Promise<HarnessConfigSnapshot> =>
     ipcRenderer.invoke('acp:set-harness-config', config),
+  acpPatchHarnessConfig: (patch: HarnessConfigPatch): Promise<HarnessConfigSnapshot> =>
+    ipcRenderer.invoke('acp:patch-harness-config', patch),
   acpDiscoverHarnessModels: (params: {
     apiBase: string
     apiKey?: string
+    type?: string
   }): Promise<HarnessModelDiscoveryResult> => ipcRenderer.invoke('acp:discover-harness-models', params),
   // Phase 2 P0：IPC 契约先行（真实实现由工作流 A 补齐，当前主进程返回 not implemented）
   acpTestHarnessEndpoint: (payload: HarnessEndpointTestPayload): Promise<HarnessEndpointTestResult> =>
