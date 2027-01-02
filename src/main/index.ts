@@ -458,9 +458,10 @@ function createWindow(): void {
 /**
  * Windows 标题栏原生三键（titleBarOverlay）的初始配色。
  *
- * 取 main.css 里 dark / light 两套的 `--bg-secondary`（标题栏背景）与 `--text-primary`
- * （图标颜色）。渲染层 applyTheme() 之后会通过 `app:setTitleBarOverlay` 推真实解析出来的
- * 颜色（主题预设可能不是默认两套），这里只负责首帧不闪。
+ * 取 main.css 里 dark / light 两套的 `--bg-sunken` 与 `--text-primary`（图标颜色）：
+ * 标题栏自身透明，露出 `.app` 的 `--bg-sunken`，overlay 必须取同一个底色才不会出现色块分界。
+ * 渲染层 applyTheme() 之后会通过 `app:setTitleBarOverlay` 推真实解析出来的颜色
+ * （主题预设可能不是默认两套），这里只负责首帧不闪。
  */
 function resolveTitleBarOverlayColors(): { color: string; symbolColor: string } {
   let base: 'dark' | 'light' = 'dark'
@@ -471,8 +472,8 @@ function resolveTitleBarOverlayColors(): { color: string; symbolColor: string } 
     // 存档还没就绪：用默认 dark
   }
   return base === 'light'
-    ? { color: '#f8f8f9', symbolColor: '#36383c' }
-    : { color: '#25272b', symbolColor: '#d8d9db' }
+    ? { color: '#e9eaed', symbolColor: '#36383c' }
+    : { color: '#1b1c1f', symbolColor: '#d8d9db' }
 }
 
 function isExistingFile(target: string): boolean {

@@ -40,7 +40,8 @@ export function syncNativeTitleBarOverlay(): void {
   if (!api?.setTitleBarOverlay) return
   try {
     api.setTitleBarOverlay({
-      color: resolveCssColor('--bg-secondary', '#25272b'),
+      // 标题栏透明露出 `.app` 的 --bg-sunken；取同一个底色，原生三键区域才不会出现色块分界。
+      color: resolveCssColor('--bg-sunken', '#1b1c1f'),
       symbolColor: resolveCssColor('--text-primary', '#d8d9db')
     })
   } catch {

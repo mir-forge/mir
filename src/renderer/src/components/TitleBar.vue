@@ -1,5 +1,5 @@
 <template>
-  <div class="titlebar">
+  <div class="titlebar" :class="{ 'is-win': isWin }">
     <div
       class="tl-left"
       :class="{ 'is-mac': isMac, collapsed: layout.leftCollapsed }"
@@ -252,9 +252,46 @@ function stopResize() {
 .tl-left.is-mac {
   padding-left: 78px;
 }
-/* Windows：让开 Electron titleBarOverlay 的原生三键区域（约 138px） */
+/* Windows：让开 Electron titleBarOverlay 的原生三键区域（3 × 46px = 138px） */
 .tl-right.is-win {
   padding-right: 138px;
+}
+/* Windows 方案 A：左侧自绘按钮统一为无边框纯图标——不加边框/底块，
+   仅 hover 出浅色圆角底，图标尺寸/线宽贴近原生三键（16px / 1.35）。
+   mac 不带 .is-win，以下规则在 macOS 上完全不生效。 */
+.titlebar.is-win .tl-btn,
+.titlebar.is-win .tl-sidebar-btn,
+.titlebar.is-win .tl-nav-btn {
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+}
+.titlebar.is-win .tl-btn:hover,
+.titlebar.is-win .tl-sidebar-btn:hover,
+.titlebar.is-win .tl-nav-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+.titlebar.is-win .tl-btn :deep(.mir-icon),
+.titlebar.is-win .tl-sidebar-btn :deep(.mir-icon),
+.titlebar.is-win .tl-nav-btn :deep(.mir-icon),
+.titlebar.is-win :deep(.tab-action-btn .mir-icon),
+.titlebar.is-win :deep(.bp-new-tab .mir-icon) {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.35;
+}
+/* 标题栏内由 TabBar / BrowserPanel 渲染的同类图标按钮（加号等）同一套语言 */
+.titlebar.is-win :deep(.tab-action-btn),
+.titlebar.is-win :deep(.bp-new-tab) {
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+}
+.titlebar.is-win :deep(.tab-action-btn:hover),
+.titlebar.is-win :deep(.bp-new-tab:hover) {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
 }
 .tl-left.collapsed {
   width: auto;
