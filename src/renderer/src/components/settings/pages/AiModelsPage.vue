@@ -807,7 +807,8 @@ async function testConnection(provider: ProviderDraft): Promise<void> {
   try {
     const result: HarnessEndpointTestResult = await window.electronAPI.acpTestHarnessEndpoint({
       baseUrl,
-      apiKey: provider.apiKey.trim() || undefined
+      apiKey: provider.apiKey.trim() || undefined,
+      providerType: provider.type
     })
     if (result.ok) {
       const latency = typeof result.latencyMs === 'number' ? ` · ${result.latencyMs}ms` : ''

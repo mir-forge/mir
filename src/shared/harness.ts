@@ -370,9 +370,9 @@ export interface HarnessProtocolDetection {
 
 /**
  * baseURL 自适应协议检测：
- * - `/v1/messages` → anthropic
- * - `/v1beta` 或 `generativelanguage.googleapis.com` → google
- * - `:11434` 或 `/api/generate` → ollama
+ * - `/v1/messages` 或地址含 `anthropic` → anthropic
+ * - `/v1beta` 或地址含 `googleapis.com` → google
+ * - `:11434`、`/api/generate` 或地址含 `ollama` → ollama
  * - 含 `/v1` → openai-compat
  * - 都不中先猜 openai-compat（guessed: true）
  */
@@ -384,23 +384,65 @@ export function detectHarnessProviderType(apiBase: string): HarnessProtocolDetec
   if (lower.includes('/v1/messages')) {
     return { type: 'anthropic', reason: '/v1/messages', guessed: false }
   }
-  if (
-    lower.includes('/v1beta') ||
-    lower.includes('generativelanguage.googleapis.com')
-  ) {
-    return {
-      type: 'google',
-      reason: '/v1beta 或 generativelanguage.googleapis.com',
-      guessed: false
-    }
+  if (lower.includes('anthropic')) {
+    return { type: 'anthropic', reason: '地址含 anthropic', guessed: false }
   }
-  if (lower.includes(':11434') || lower.includes('/api/generate')) {
-    return { type: 'ollama', reason: ':11434 或 /api/generate', guessed: false }
+  if (lower.includes('/v1beta')) {
+    return { type: 'google', reason: '/v1beta', guessed: false }
+  }
+  if (lower.includes('googleapis.com')) {
+    return { type: 'google', reason: '地址含 googleapis.com', guessed: false }
+  }
+  if (lower.includes(':11434')) {
+    return { type: 'ollama', reason: ':11434', guessed: false }
+  }
+  if (lower.includes('/api/generate')) {
+    return { type: 'ollama', reason: '/api/generate', guessed: false }
+  }
+  if (lower.includes('ollama')) {
+    return { type: 'ollama', reason: '地址含 ollama', guessed: false }
   }
   if (lower.includes('/v1')) {
     return { type: 'openai-compat', reason: '包含 /v1', guessed: false }
   }
   return { type: 'openai-compat', reason: '未命中规则，默认 openai-compat', guessed: true }
+}
+
+function trimTrailingSlashes(value: string): string {
+  return value.trim().replace(/\/+$/, '')
+}
+
+/** 地址是否已带版本段（`/v1`、`/v1beta`、`/v4` 等） */
+export function hasHarnessVersionSuffix(base: string): boolean {
+  return /\/v\d+(?:[a-z0-9.]*)$/i.test(base)
+}
+
+/**
+ * 归一化供应商 baseURL（运行时注册 / 获取模型 / 连通性探测共用的唯一实现）。
+ *
+ * 三种协议对 baseURL 的契约不同，不能混用一个规则：
+ * - anthropic：pi-ai 的 anthropic 实现把 baseUrl 直接交给 `@anthropic-ai/sdk`，SDK 固定追加
+ *   `/v1/messages`。用户粘贴端到端地址（`.../v1/messages`）、`.../v1` 或裸域名时，必须归一成
+ *   「不带协议后缀的前缀」；只剥已知的尾部 `/v1/messages`、`/messages`、`/v1`，**保留反代前缀**
+ *   （`https://proxy.example.com/anthropic/v1/messages` → `https://proxy.example.com/anthropic`，
+ *   绝不剥成 origin）。
+ * - google：pi-ai 的 google 实现强制 `httpOptions.apiVersion = ""`，要求 baseUrl 自带版本路径；
+ *   缺版本段时补 `/v1beta`，已带 `/v1beta` / `/v1` 等版本段则不重复补。
+ * - openai-compat / ollama：OpenAI 兼容实现直接拼 `/chat/completions`，需要带版本段的根地址；
+ *   没有版本段时补 `/v1`（Ollama 也走它的 OpenAI 兼容端点 `/v1`）。
+ */
+export function normalizeProviderBaseUrl(type: HarnessProviderType, apiBase: string): string {
+  const trimmed = trimTrailingSlashes(apiBase)
+  if (!trimmed) return ''
+  if (type === 'anthropic') {
+    return trimmed
+      .replace(/\/v1\/messages$/i, '')
+      .replace(/\/messages$/i, '')
+      .replace(/\/v1$/i, '')
+  }
+  if (hasHarnessVersionSuffix(trimmed)) return trimmed
+  if (type === 'google') return `${trimmed}/v1beta`
+  return `${trimmed}/v1`
 }
 
 /** 复合键：providerId::modelId（用 :: 避免模型 id 里的 / 冲突） */
@@ -627,7 +669,8 @@ export function isLegacyHarnessConfig(raw: unknown): boolean {
 function migrateLegacyHarnessConfig(raw: Record<string, unknown>, fallback: HarnessConfig): HarnessConfig {
   const fallbackProvider = fallback.providers[0]
   const topBase = asString(raw.apiBase) ?? fallbackProvider?.apiBase ?? ''
-  const topKey = typeof raw.apiKey === 'string' ? raw.apiKey : ''
+  // 与模型级 apiKey 同样 trim：否则带首尾空格的顶层 key 会让每个模型都被判定为「不同 key」而各拆一个 provider
+  const topKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : ''
 
   const defaultProvider: HarnessProviderConfig = {
     id: 'default',
@@ -738,19 +781,28 @@ export function normalizeHarnessConfig(
   return normalizeV2({}, fallback)
 }
 
-/** 按域 patch：未提供的域保持 current 原值 */
-export function applyHarnessConfigPatch(
-  current: HarnessConfig,
-  patch: HarnessConfigPatch | undefined
-): HarnessConfig {
+/**
+ * 按域 patch：未提供的域保持 current 原值。
+ *
+ * `patch` 来自 IPC（渲染层，运行时不可信）：非法类型（非数组的 providers、非对象的
+ * defaultModel / memory 等）一律忽略该字段，绝不能让非法值落进 source 后被 normalize
+ * 当成缺省值、把 current 里的同域覆盖回默认配置。
+ */
+export function applyHarnessConfigPatch(current: HarnessConfig, patch: unknown): HarnessConfig {
   const source: Record<string, unknown> = { ...current }
-  if (patch && isRecord(patch)) {
-    if (patch.providers !== undefined) source.providers = patch.providers
-    if (patch.defaultModel !== undefined) source.defaultModel = patch.defaultModel
-    if (patch.maxTurns !== undefined) source.maxTurns = patch.maxTurns
-    if (patch.systemPrompt !== undefined) source.systemPrompt = patch.systemPrompt
-    if (patch.approvalMode !== undefined) source.approvalMode = patch.approvalMode
-    if (patch.memory !== undefined) source.memory = patch.memory
+  if (isRecord(patch)) {
+    if (Array.isArray(patch.providers) && patch.providers.some(isRecord)) {
+      source.providers = patch.providers
+    }
+    if (isRecord(patch.defaultModel)) source.defaultModel = patch.defaultModel
+    if (typeof patch.maxTurns === 'number' && Number.isFinite(patch.maxTurns)) {
+      source.maxTurns = patch.maxTurns
+    }
+    if (typeof patch.systemPrompt === 'string') source.systemPrompt = patch.systemPrompt
+    if (patch.approvalMode === 'ask' || patch.approvalMode === 'auto') {
+      source.approvalMode = patch.approvalMode
+    }
+    if (isRecord(patch.memory)) source.memory = patch.memory
   }
   return normalizeHarnessConfig(source)
 }

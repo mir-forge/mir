@@ -14,6 +14,8 @@
  * 4. 纯 Node 实现（fetch + AbortController），不 import electron，方便
  *    `scripts/harness-endpoint-probe-selftest.mjs` 用 esbuild 单独打包做离线自测。
  */
+import { detectHarnessProviderType, normalizeProviderBaseUrl } from '../../shared/harness'
+import type { HarnessProviderType } from '../../shared/harness'
 import {
   HARNESS_TEST_DEFAULT_TIMEOUT_MS,
   type HarnessEndpointTestPayload,
@@ -53,16 +55,34 @@ function isAbortError(error: unknown): boolean {
 /**
  * 候选探测地址（按「最可能成功」排序）。
  *
- * - 地址已以 `/models` 结尾：直接用，不再拼版本段；
- * - 地址已带版本段（`/v1`、`/v1beta`）：补 `/models`；
- * - 裸域名：先试 `{base}/models`，再试 `{base}/v1/models`（OpenAI 兼容最常见）。
+ * 先按协议把 baseUrl 归一（`shared/harness.normalizeProviderBaseUrl`，与运行时注册 / 获取模型同一规则）：
+ * - anthropic：剥掉尾部 `/v1/messages` / `/messages` / `/v1` 后拼 `/v1/models`；
+ * - google：缺版本段先补 `/v1beta` 再拼 `/models`；
+ * - openai-compat / ollama：
+ *   - 已以 `/models` 结尾：直接用，不再拼版本段；
+ *   - 已带版本段（`/v1`、`/v1beta`）：补 `/models`；
+ *   - 裸域名：先试 `{base}/models`，再试 `{base}/v1/models`（OpenAI 兼容最常见）。
  */
-export function harnessProbeCandidates(baseUrl: string): string[] {
+export function harnessProbeCandidates(
+  baseUrl: string,
+  providerType?: HarnessProviderType,
+  apiKey?: string
+): string[] {
   const base = trimSlashes(baseUrl)
   if (!base) return []
+  const type = providerType ?? detectHarnessProviderType(base).type
   const out: string[] = []
   const push = (url: string): void => {
     if (url && !out.includes(url)) out.push(url)
+  }
+  if (type === 'anthropic') {
+    push(`${normalizeProviderBaseUrl(type, base)}/v1/models`)
+    return out
+  }
+  if (type === 'google') {
+    const query = apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''
+    push(`${normalizeProviderBaseUrl(type, base)}/models${query}`)
+    return out
   }
   if (/\/models$/i.test(base)) {
     push(base)
@@ -84,11 +104,14 @@ interface ProbeAttempt {
   timedOut?: boolean
 }
 
-async function probeOnce(url: string, apiKey: string | undefined, timeoutMs: number): Promise<ProbeAttempt> {
+async function probeOnce(
+  url: string,
+  headersIn: Record<string, string>,
+  timeoutMs: number
+): Promise<ProbeAttempt> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  const headers: Record<string, string> = { Accept: 'application/json' }
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+  const headers: Record<string, string> = { Accept: 'application/json', ...headersIn }
   const startedAt = performance.now()
   try {
     const response = await fetch(url, { method: 'GET', headers, signal: controller.signal })
@@ -134,15 +157,33 @@ export async function testHarnessEndpoint(
   }
 
   const timeoutMs = normalizeTimeout(payload?.timeoutMs)
-  const candidates = harnessProbeCandidates(baseUrl)
+  const providerType =
+    payload?.providerType === 'openai-compat' ||
+    payload?.providerType === 'anthropic' ||
+    payload?.providerType === 'google' ||
+    payload?.providerType === 'ollama'
+      ? payload.providerType
+      : detectHarnessProviderType(baseUrl).type
+  const candidates = harnessProbeCandidates(baseUrl, providerType, apiKey)
   if (candidates.length === 0) return { ok: false, error: '没有可用的探测地址' }
+
+  // 鉴权头按协议给：anthropic 需要 x-api-key + anthropic-version，google 的 key 在 query，其余走 Bearer
+  const headers: Record<string, string> = {}
+  if (apiKey) {
+    if (providerType === 'anthropic') {
+      headers['x-api-key'] = apiKey
+      headers['anthropic-version'] = '2023-06-01'
+    } else if (providerType !== 'google') {
+      headers.Authorization = `Bearer ${apiKey}`
+    }
+  }
 
   let lastAttempt: ProbeAttempt | undefined
   let sawNotFound = false
   let sawUnauthorized = false
 
   for (const url of candidates) {
-    const attempt = await probeOnce(url, apiKey, timeoutMs)
+    const attempt = await probeOnce(url, headers, timeoutMs)
     lastAttempt = attempt
 
     if (attempt.transportError) {
@@ -194,7 +235,7 @@ export async function testHarnessEndpoint(
       ok: false,
       latencyMs: lastAttempt?.latencyMs,
       status: 404,
-      error: '接口返回 404，请确认地址是否为 OpenAI 兼容的 /v1 根地址'
+      error: '接口返回 404，请确认接口地址是否正确（OpenAI 兼容通常以 /v1 结尾，Google 需 /v1beta）'
     }
   }
   return {

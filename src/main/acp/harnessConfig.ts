@@ -25,7 +25,7 @@ import {
   isLegacyHarnessConfig,
   normalizeHarnessConfig
 } from '../../shared/harness'
-import type { HarnessConfig, HarnessConfigPatch, HarnessConfigSnapshot } from '../../shared/harness'
+import type { HarnessConfig, HarnessConfigSnapshot } from '../../shared/harness'
 
 export type { HarnessConfigSnapshot }
 
@@ -121,7 +121,7 @@ export function saveHarnessConfig(raw: unknown): HarnessConfigSnapshot {
  * 按域 patch 保存：只覆盖 patch 里给出的域（providers / defaultModel / memory / ...），
  * 其余域沿用磁盘上的当前值，消除多页面整份读改写互相覆盖。
  */
-export function saveHarnessConfigPatch(patch: HarnessConfigPatch): HarnessConfigSnapshot {
+export function saveHarnessConfigPatch(patch: unknown): HarnessConfigSnapshot {
   const path = harnessConfigPath()
   const current = readDiskConfig(path).config
   const config = applyHarnessConfigPatch(current, patch)

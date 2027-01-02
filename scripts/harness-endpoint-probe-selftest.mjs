@@ -125,6 +125,98 @@ async function main() {
     if (empty.length !== 0) throw new Error(`empty: ${JSON.stringify(empty)}`)
   })
 
+  await check('候选地址推导：anthropic 裸域名 /v1 /v1/messages 归一为同一 /v1/models；google 裸域名补 /v1beta', async () => {
+    for (const input of [
+      'https://api.anthropic.com',
+      'https://api.anthropic.com/v1',
+      'https://api.anthropic.com/v1/messages'
+    ]) {
+      const got = harnessProbeCandidates(input, 'anthropic')
+      if (JSON.stringify(got) !== JSON.stringify(['https://api.anthropic.com/v1/models'])) {
+        throw new Error(`anthropic ${input}: ${JSON.stringify(got)}`)
+      }
+    }
+    const proxy = harnessProbeCandidates('https://proxy.example.com/anthropic/v1/messages', 'anthropic')
+    if (JSON.stringify(proxy) !== JSON.stringify(['https://proxy.example.com/anthropic/v1/models'])) {
+      throw new Error(`anthropic proxy: ${JSON.stringify(proxy)}`)
+    }
+    const googleBare = harnessProbeCandidates('https://generativelanguage.googleapis.com', 'google', 'k')
+    if (
+      JSON.stringify(googleBare) !==
+      JSON.stringify(['https://generativelanguage.googleapis.com/v1beta/models?key=k'])
+    ) {
+      throw new Error(`google bare: ${JSON.stringify(googleBare)}`)
+    }
+    const googleVersioned = harnessProbeCandidates(
+      'https://generativelanguage.googleapis.com/v1beta',
+      'google',
+      'k'
+    )
+    if (
+      JSON.stringify(googleVersioned) !==
+      JSON.stringify(['https://generativelanguage.googleapis.com/v1beta/models?key=k'])
+    ) {
+      throw new Error(`google /v1beta: ${JSON.stringify(googleVersioned)}`)
+    }
+  })
+
+  await check('anthropic 探测：/v1/messages 输入归一后请求 /v1/models，且带 x-api-key + anthropic-version', async () => {
+    let seenPath = ''
+    let seenKey = ''
+    let seenVersion = ''
+    const server = await startServer((req, res) => {
+      seenPath = req.url ?? ''
+      seenKey = req.headers['x-api-key'] ?? ''
+      seenVersion = req.headers['anthropic-version'] ?? ''
+      if (req.url === '/v1/models' && seenKey === 'ak' && seenVersion) {
+        json(res, { data: [{ id: 'claude-sonnet-4-5' }] })
+        return
+      }
+      res.statusCode = 404
+      res.end('nope')
+    })
+    try {
+      const result = await testHarnessEndpoint({
+        baseUrl: `${server.url}/v1/messages`,
+        apiKey: 'ak',
+        providerType: 'anthropic'
+      })
+      assert(result.ok === true, `expected ok, got ${JSON.stringify(result)}`)
+      assert(result.status === 200, `status: ${result.status}`)
+      assert(seenPath === '/v1/models', `path: ${seenPath}`)
+      assert(seenKey === 'ak', `x-api-key: ${seenKey}`)
+      assert(Boolean(seenVersion), `anthropic-version missing`)
+    } finally {
+      await server.close()
+    }
+  })
+
+  await check('google 探测：裸域名自动补 /v1beta 并带 ?key=', async () => {
+    let seenUrl = ''
+    const server = await startServer((req, res) => {
+      seenUrl = req.url ?? ''
+      if ((req.url ?? '').startsWith('/v1beta/models')) {
+        json(res, { models: [{ name: 'models/gemini-2.5-pro' }] })
+        return
+      }
+      res.statusCode = 404
+      res.end('nope')
+    })
+    try {
+      const result = await testHarnessEndpoint({
+        baseUrl: server.url,
+        apiKey: 'gk',
+        providerType: 'google'
+      })
+      assert(result.ok === true, `expected ok, got ${JSON.stringify(result)}`)
+      assert(seenUrl.includes('/v1beta/models'), `url: ${seenUrl}`)
+      assert(seenUrl.includes('key=gk'), `key query: ${seenUrl}`)
+      assert(!JSON.stringify(result).includes('gk'), `result must not leak key: ${JSON.stringify(result)}`)
+    } finally {
+      await server.close()
+    }
+  })
+
   await check('成功路径：200 → ok + status + latencyMs（且带上 Bearer 头）', async () => {
     let seenAuth = ''
     let seenPath = ''

@@ -24,7 +24,7 @@ import type {
   HarnessReasoningEffort,
   ResolvedHarnessModel
 } from '../shared/harness'
-import { harnessModelKey, resolveHarnessModel } from '../shared/harness'
+import { harnessModelKey, normalizeProviderBaseUrl, resolveHarnessModel } from '../shared/harness'
 import { resolveBundledBashFromEnv } from '../shared/shellPaths'
 import type { SessionMcpRegistry } from './mcp'
 import { loadPluginSkillPaths } from './pluginContext'
@@ -494,15 +494,13 @@ export function piApiForProvider(type: HarnessProviderType): string {
 }
 
 /**
- * 注册给 Pi 的 baseUrl：openai-completions 需要带版本段的根地址。
- * 例如 Ollama 的 `http://127.0.0.1:11434` 补成 `.../v1`；已带 `/v1` `/v4` 等版本段的不动。
+ * 注册给 Pi 的 baseUrl：直接复用 shared 的统一归一（与「获取模型」/ 连通性探测同一规则）：
+ * - openai-compat / ollama：需要带版本段的根地址（Ollama 的 `http://127.0.0.1:11434` 补成 `.../v1`）；
+ * - anthropic：SDK 自己追加 `/v1/messages`，剥掉尾部 `/v1`、`/v1/messages`、`/messages`（保留反代前缀）；
+ * - google：pi-ai 要求 baseUrl 自带版本路径，缺版本段时补 `/v1beta`。
  */
 export function piProviderBaseUrl(apiBase: string, type: HarnessProviderType): string {
-  const trimmed = apiBase.trim().replace(/\/+$/, '')
-  if (!trimmed) return ''
-  if (type !== 'openai-compat' && type !== 'ollama') return trimmed
-  if (/\/v\d+(?:[a-z0-9.]*)$/i.test(trimmed)) return trimmed
-  return `${trimmed}/v1`
+  return normalizeProviderBaseUrl(type, apiBase)
 }
 
 /**
@@ -511,6 +509,29 @@ export function piProviderBaseUrl(apiBase: string, type: HarnessProviderType): s
  */
 export function toPiThinkingLevel(level: HarnessReasoningEffort): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
   return level
+}
+
+/**
+ * 已启用的 provider（id / 展示名 / 前缀开关 / 地址 / 密钥 / 协议 / 模型能力）指纹：
+ * 任何一项变化都需要重新注册 Pi provider（`registerProvider` 同名覆盖，不抛错）。
+ * 全部是本地配置值（不来自远端 / 时间），稳定不抖动。
+ */
+export function harnessProvidersFingerprint(config: HarnessConfig): string {
+  return config.providers
+    .filter((provider) => provider.enabled && provider.apiBase.trim() && provider.models.length > 0)
+    .map((provider) => {
+      const models = provider.models
+        .filter((model) => model.id.trim())
+        .map((model) => {
+          const rm = resolveHarnessModel(config, harnessModelKey(provider.id, model.id))
+          return `${model.id}#${rm.contextWindow}/${rm.maxTokens}/${rm.supportsImages ? 1 : 0}`
+        })
+        .join(',')
+      // name 会作为 Pi 侧 provider 展示名注册；showNamePrefix 影响模型展示名。
+      // 两者纳入指纹，改名 / 切前缀开关才能热更新。
+      return `${provider.id}@${provider.name}|${provider.showNamePrefix ? 1 : 0}|${provider.apiBase}|${provider.apiKey}|${provider.type}|${models}`
+    })
+    .join('||')
 }
 
 const AUTO_COMPACT_RATIO = 0.65
@@ -871,26 +892,9 @@ export class PiSessionEngine {
     })
   }
 
-  /** 已启用的 provider（id / 地址 / 密钥 / 协议 / 模型能力）指纹 */
-  private providersFingerprint(config: HarnessConfig): string {
-    return config.providers
-      .filter((provider) => provider.enabled && provider.apiBase.trim() && provider.models.length > 0)
-      .map((provider) => {
-        const models = provider.models
-          .filter((model) => model.id.trim())
-          .map((model) => {
-            const rm = resolveHarnessModel(config, harnessModelKey(provider.id, model.id))
-            return `${model.id}#${rm.contextWindow}/${rm.maxTokens}/${rm.supportsImages ? 1 : 0}`
-          })
-          .join(',')
-        return `${provider.id}@${provider.apiBase}|${provider.apiKey}|${provider.type}|${models}`
-      })
-      .join('||')
-  }
-
   /** provider 清单 / 凭证 / 模型能力是否变了——变了需要重新注册 Pi provider */
   private providersChanged(config: HarnessConfig): boolean {
-    return this.providersFingerprint(config) !== this.registeredProvidersKey
+    return harnessProvidersFingerprint(config) !== this.registeredProvidersKey
   }
 
   /**
@@ -901,7 +905,7 @@ export class PiSessionEngine {
   private async registerProviders(pi: PiModule, config: HarnessConfig): Promise<PiModelRuntime> {
     const modelRuntime = this.runtime ?? (await pi.ModelRuntime.create())
     this.runtime = modelRuntime
-    const fingerprint = this.providersFingerprint(config)
+    const fingerprint = harnessProvidersFingerprint(config)
     if (fingerprint === this.registeredProvidersKey) return modelRuntime
 
     const desired = new Set<string>()

@@ -9,7 +9,8 @@
  * 方便用独立脚本单测。
  */
 
-import type { HarnessReasoningEffort } from './harness'
+import { detectHarnessProviderType, hasHarnessVersionSuffix, normalizeProviderBaseUrl } from './harness'
+import type { HarnessProviderType, HarnessReasoningEffort } from './harness'
 
 /** 接口格式：决定下拉里怎么提示用户「拉取到了什么」。 */
 export type HarnessModelFormat = 'openai' | 'anthropic' | 'google' | 'ollama' | 'generic'
@@ -64,7 +65,7 @@ function trimSlashes(value: string): string {
 
 /** `https://x/openai/v1`、`.../v1beta` 之类已带版本段，不再追加 `/v1`。 */
 function hasVersionSuffix(base: string): boolean {
-  return /\/v\d+(?:[a-z0-9.]*)$/i.test(base)
+  return hasHarnessVersionSuffix(base)
 }
 
 /** OpenAI 兼容接口的根地址：没版本段就补 `/v1`。 */
@@ -93,7 +94,11 @@ function firstString(...values: unknown[]): string | undefined {
   return undefined
 }
 
-/** 把 `/models/xxx` 之类的名字归一成配置里用的 id。 */
+/**
+ * 把 `/models/xxx` 之类的名字归一成配置里用的 id。
+ * 只做 trim + 去 `models/` 前缀，**不改大小写**（归一化不丢用户写的大小写）；
+ * 需要大小写无关比较时（已知模型表查找）由调用方单独 `.toLowerCase()`。
+ */
 function normalizeModelId(raw: string): string {
   return raw.replace(/^models\//, '').trim()
 }
@@ -199,17 +204,22 @@ export interface ModelEndpointCandidate {
 /**
  * 按接口地址推断候选端点，按「最可能成功」排序。
  * 调用方最多只会请求前 MAX_ATTEMPTS 个。
+ *
+ * 各协议端点都基于 `normalizeProviderBaseUrl` 归一后的 base 再拼（与运行时注册 / 连通性探测同一规则）：
+ * - anthropic：`{base}/v1/models`（`.../v1`、`.../v1/messages` 先被纠平，不会拼出
+ *   `.../v1/messages/v1/models`）；
+ * - google：`{base}/models`（裸域名先补 `/v1beta`）；
+ * - openai-compat / ollama：`{base}/models`（无版本段时补 `/v1`）。
  */
 export function modelEndpointCandidates(
   apiBase: string,
   apiKey?: string,
-  providerType?: 'openai-compat' | 'anthropic' | 'google' | 'ollama'
+  providerType?: HarnessProviderType
 ): ModelEndpointCandidate[] {
   const base = trimSlashes(apiBase)
   const candidates: ModelEndpointCandidate[] = []
   const key = apiKey?.trim() ?? ''
   const origin = originOf(base)
-  const lower = base.toLowerCase()
 
   const push = (url: string, format: HarnessModelFormat, headers: Record<string, string> = {}): void => {
     if (!url) return
@@ -222,31 +232,23 @@ export function modelEndpointCandidates(
   if (key) anthropicHeaders['x-api-key'] = key
 
   const explicit = providerType
-  const isGoogle =
-    explicit === 'google' ||
-    (!explicit && (lower.includes('generativelanguage.googleapis.com') || lower.includes('googleapis.com') || /\/v1beta\d*$/.test(lower)))
-  const isAnthropic = explicit === 'anthropic' || (!explicit && lower.includes('anthropic'))
-  const isOllama = explicit === 'ollama' || (!explicit && (lower.includes('ollama') || /:11434(?:\/|$)/.test(base)))
-  const isOpenAi = explicit === 'openai-compat'
+  const resolvedType: HarnessProviderType =
+    explicit ?? detectHarnessProviderType(base).type
+  const normalized = normalizeProviderBaseUrl(resolvedType, base)
   const googleQuery = key ? `?key=${encodeURIComponent(key)}` : ''
-  const googleEndpoint = `${openAiBase(base)}/models${googleQuery}`
 
-  if (isGoogle) {
-    push(googleEndpoint, 'google')
+  if (resolvedType === 'google') {
+    push(`${normalized}/models${googleQuery}`, 'google')
     if (origin) push(`${origin}/v1beta/models${googleQuery}`, 'google')
     push(`${openAiBase(base)}/models`, 'openai', bearer)
-  } else if (isAnthropic) {
-    push(`${openAiBase(base)}/models`, 'anthropic', anthropicHeaders)
-    push(`${openAiBase(base)}/models`, 'openai', bearer)
-  } else if (isOllama) {
+  } else if (resolvedType === 'anthropic') {
+    push(`${normalized}/v1/models`, 'anthropic', anthropicHeaders)
+    push(`${normalized}/v1/models`, 'openai', bearer)
+  } else if (resolvedType === 'ollama') {
     if (origin) push(`${origin}/api/tags`, 'ollama')
-    push(`${openAiBase(base)}/models`, 'openai', bearer)
-  } else if (isOpenAi) {
-    push(`${openAiBase(base)}/models`, 'openai', bearer)
-    if (base !== openAiBase(base)) push(`${base}/models`, 'openai', bearer)
-    if (origin) push(`${origin}/api/tags`, 'ollama')
+    push(`${normalized}/models`, 'openai', bearer)
   } else {
-    push(`${openAiBase(base)}/models`, 'openai', bearer)
+    push(`${normalized}/models`, 'openai', bearer)
     if (base !== openAiBase(base)) push(`${base}/models`, 'openai', bearer)
     if (origin) push(`${origin}/api/tags`, 'ollama')
   }
@@ -384,7 +386,7 @@ export async function discoverHarnessModels(input: HarnessModelDiscoveryInput): 
  *
  * 模型来自公开模型库 / 接口拉取时，用这里的上游真实值补全 contextWindow / maxTokens /
  * supportsImages / reasoningEffort；表里没有的模型用内置兜底（1M / 384k）。
- * 匹配规则：按 id 归一化（小写、去 `models/` 前缀）后优先精确命中，其次前缀命中。
+ * 匹配规则：id 先去 `models/` 前缀并转小写，再优先精确命中，其次前缀命中。
  */
 export interface KnownHarnessModelInfo {
   name?: string
@@ -476,11 +478,19 @@ export function mergeHarnessModels<T extends MergeableHarnessModel>(
   existing: T[],
   fetched: DiscoveredHarnessModel[]
 ): MergeHarnessModelsResult<T> {
-  const models = existing.map((model) => ({ ...model }))
+  const models: T[] = []
   const byId = new Map<string, T>()
-  for (const model of models) {
+  // 归一比较（去 `models/` 前缀）：手写 `models/xxx` 与上游 `xxx` 视为同一个模型，不重复出行
+  for (const model of existing) {
     const id = normalizeModelId(model.id)
-    if (id) byId.set(id, model)
+    if (!id) {
+      models.push({ ...model })
+      continue
+    }
+    if (byId.has(id)) continue
+    const copy = { ...model }
+    models.push(copy)
+    byId.set(id, copy)
   }
   let added = 0
   let preserved = 0

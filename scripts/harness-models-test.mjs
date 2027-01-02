@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workDir = mkdtempSync(join(tmpdir(), 'harness-models-test-'))
 const bundlePath = join(workDir, 'harnessModels.mjs')
+const piEngineBundlePath = join(workDir, 'piEngine.mjs')
 
 function bundleModule() {
   const esbuild = resolveEsbuildBin(root)
@@ -39,6 +40,21 @@ function bundleModule() {
       '--platform=node',
       '--target=node20',
       `--outfile=${bundlePath}`,
+      '--log-level=warning'
+    ],
+    { stdio: 'inherit' }
+  )
+
+  // piEngine 也要能离线打包（只取 piProviderBaseUrl / harnessProvidersFingerprint 做断言）
+  execFileSync(
+    esbuild,
+    [
+      join(root, 'src', 'agent', 'piEngine.ts'),
+      '--bundle',
+      '--format=esm',
+      '--platform=node',
+      '--target=node20',
+      `--outfile=${piEngineBundlePath}`,
       '--log-level=warning'
     ],
     { stdio: 'inherit' }
@@ -111,8 +127,13 @@ async function main() {
     normalizeHarnessConfig,
     resolveHarnessModel,
     harnessModelKey,
-    applyHarnessEnvOverrides
+    applyHarnessEnvOverrides,
+    normalizeProviderBaseUrl,
+    applyHarnessConfigPatch
   } = await import(pathToFileURL(bundlePath).href)
+  const { piProviderBaseUrl, harnessProvidersFingerprint } = await import(
+    pathToFileURL(piEngineBundlePath).href
+  )
 
   /* -------------------------- 1. OpenAI 兼容格式 -------------------------- */
   await check('OpenAI 兼容：/v1/models + Bearer，读取 id/name', async () => {
@@ -367,6 +388,7 @@ async function main() {
   await check('协议检测：/v1/messages → anthropic；/v1beta / googleapis → google；:11434 / /api/generate → ollama；/v1 → openai-compat；兜底猜测', () => {
     const cases = [
       ['https://api.anthropic.com/v1/messages', 'anthropic', false],
+      ['https://api.anthropic.com', 'anthropic', false],
       ['https://generativelanguage.googleapis.com/v1beta', 'google', false],
       ['https://example.com/v1beta', 'google', false],
       ['http://127.0.0.1:11434/api/generate', 'ollama', false],
@@ -478,6 +500,226 @@ async function main() {
     const envP1 = envConfig.providers.find((p) => p.id === 'p1')
     assert(envP2.apiKey === 'env-key' && envP2.apiBase === 'https://env.example/v1', 'env 应覆盖默认模型所在 provider')
     assert(envP1.apiKey === 'k1' && envP1.apiBase === 'https://one.example/v1', '非目标 provider 不应被 env 覆盖')
+  })
+
+  /* ------------------- 16. baseURL 归一化（协议契约统一） ------------------- */
+  await check('normalizeProviderBaseUrl：anthropic 裸域名 / /v1 / /v1/messages 归一到同一运行时 base，保留反代前缀', () => {
+    const bareInputs = [
+      'https://api.anthropic.com',
+      'https://api.anthropic.com/',
+      'https://api.anthropic.com/v1',
+      'https://api.anthropic.com/v1/',
+      'https://api.anthropic.com/v1/messages',
+      'https://api.anthropic.com/v1/messages/',
+      'https://api.anthropic.com/messages'
+    ]
+    for (const input of bareInputs) {
+      const got = normalizeProviderBaseUrl('anthropic', input)
+      assert(got === 'https://api.anthropic.com', `${input} → ${got}`)
+    }
+    equals(
+      normalizeProviderBaseUrl('anthropic', 'https://proxy.example.com/anthropic'),
+      'https://proxy.example.com/anthropic',
+      'proxy prefix kept'
+    )
+    equals(
+      normalizeProviderBaseUrl('anthropic', 'https://proxy.example.com/anthropic/v1'),
+      'https://proxy.example.com/anthropic',
+      'proxy prefix + /v1 stripped'
+    )
+    equals(
+      normalizeProviderBaseUrl('anthropic', 'https://proxy.example.com/anthropic/v1/messages'),
+      'https://proxy.example.com/anthropic',
+      'proxy prefix + /v1/messages stripped'
+    )
+  })
+
+  await check('normalizeProviderBaseUrl：google 裸域名补 /v1beta、已带版本段不重复补；openai-compat / ollama 补 /v1', () => {
+    equals(
+      normalizeProviderBaseUrl('google', 'https://generativelanguage.googleapis.com'),
+      'https://generativelanguage.googleapis.com/v1beta',
+      'google bare'
+    )
+    equals(
+      normalizeProviderBaseUrl('google', 'https://generativelanguage.googleapis.com/'),
+      'https://generativelanguage.googleapis.com/v1beta',
+      'google bare with slash'
+    )
+    equals(
+      normalizeProviderBaseUrl('google', 'https://generativelanguage.googleapis.com/v1beta'),
+      'https://generativelanguage.googleapis.com/v1beta',
+      'google /v1beta kept'
+    )
+    equals(
+      normalizeProviderBaseUrl('google', 'https://generativelanguage.googleapis.com/v1beta/'),
+      'https://generativelanguage.googleapis.com/v1beta',
+      'google /v1beta/ trimmed'
+    )
+    equals(
+      normalizeProviderBaseUrl('google', 'https://proxy.example.com/g/v1'),
+      'https://proxy.example.com/g/v1',
+      'google existing version suffix kept (no dup)'
+    )
+    equals(normalizeProviderBaseUrl('openai-compat', 'https://api.deepseek.com'), 'https://api.deepseek.com/v1', 'openai bare')
+    equals(normalizeProviderBaseUrl('openai-compat', 'https://api.deepseek.com/v1'), 'https://api.deepseek.com/v1', 'openai /v1 kept')
+    equals(normalizeProviderBaseUrl('ollama', 'http://127.0.0.1:11434'), 'http://127.0.0.1:11434/v1', 'ollama bare')
+    equals(normalizeProviderBaseUrl('ollama', 'http://127.0.0.1:11434/v1'), 'http://127.0.0.1:11434/v1', 'ollama /v1 kept')
+    equals(normalizeProviderBaseUrl('anthropic', '   '), '', 'empty → empty')
+  })
+
+  await check('piProviderBaseUrl 与 normalizeProviderBaseUrl 完全一致（anthropic 三种输入 / google 裸域名 / 反代前缀）', () => {
+    const cases = [
+      ['anthropic', 'https://api.anthropic.com'],
+      ['anthropic', 'https://api.anthropic.com/v1'],
+      ['anthropic', 'https://api.anthropic.com/v1/messages'],
+      ['anthropic', 'https://proxy.example.com/anthropic/v1/messages'],
+      ['google', 'https://generativelanguage.googleapis.com'],
+      ['google', 'https://generativelanguage.googleapis.com/v1beta'],
+      ['openai-compat', 'https://api.deepseek.com'],
+      ['ollama', 'http://127.0.0.1:11434']
+    ]
+    for (const [type, base] of cases) {
+      const got = piProviderBaseUrl(base, type)
+      const expected = normalizeProviderBaseUrl(type, base)
+      assert(got === expected, `${type} ${base}: pi=${got} normalize=${expected}`)
+    }
+    equals(piProviderBaseUrl('https://api.anthropic.com/v1/messages', 'anthropic'), 'https://api.anthropic.com', 'pi anthropic end-to-end URL')
+    equals(piProviderBaseUrl('https://generativelanguage.googleapis.com', 'google'), 'https://generativelanguage.googleapis.com/v1beta', 'pi google bare')
+  })
+
+  await check('modelEndpointCandidates：anthropic 三种输入 → 同一 /v1/models（无 /v1/messages/v1/models）；google 裸域名补 /v1beta', () => {
+    for (const input of [
+      'https://api.anthropic.com',
+      'https://api.anthropic.com/v1',
+      'https://api.anthropic.com/v1/messages'
+    ]) {
+      const candidates = modelEndpointCandidates(input, 'k', 'anthropic')
+      equals(candidates[0].url, 'https://api.anthropic.com/v1/models', `anthropic ${input} endpoint`)
+      equals(candidates[0].format, 'anthropic', `anthropic ${input} format`)
+      equals(candidates[0].headers['x-api-key'], 'k', `anthropic ${input} x-api-key`)
+      assert(
+        !candidates.some((candidate) => candidate.url.includes('/v1/messages')),
+        `nested messages endpoint: ${candidates.map((c) => c.url).join(',')}`
+      )
+    }
+    const proxy = modelEndpointCandidates('https://proxy.example.com/anthropic/v1/messages', 'k', 'anthropic')
+    equals(proxy[0].url, 'https://proxy.example.com/anthropic/v1/models', 'anthropic proxy endpoint')
+
+    const googleBare = modelEndpointCandidates('https://generativelanguage.googleapis.com', 'k', 'google')
+    equals(googleBare[0].format, 'google', 'google format first')
+    equals(
+      googleBare[0].url,
+      'https://generativelanguage.googleapis.com/v1beta/models?key=k',
+      'google bare gets /v1beta'
+    )
+    const googleVersioned = modelEndpointCandidates('https://generativelanguage.googleapis.com/v1beta', 'k', 'google')
+    equals(googleVersioned[0].url, 'https://generativelanguage.googleapis.com/v1beta/models?key=k', 'google /v1beta no dup')
+  })
+
+  /* ------------------------ 17. P3 修复断言 ------------------------ */
+  await check('迁移：旧顶层 apiKey 带首尾空格与模型级 key 视为一致，不拆多余 provider', () => {
+    const migrated = normalizeHarnessConfig({
+      apiBase: 'https://api.deepseek.com/v1',
+      apiKey: '  sk-top  ',
+      model: 'm1',
+      models: [{ id: 'm1' }, { id: 'm2', apiKey: 'sk-top' }]
+    })
+    assert(migrated.providers.length === 1, `providers expected 1, got ${migrated.providers.length}`)
+    equals(migrated.providers[0].apiKey, 'sk-top', 'topKey trimmed')
+    equals(migrated.providers[0].models.map((m) => m.id), ['m1', 'm2'], 'both models stay in default provider')
+  })
+
+  await check('applyHarnessConfigPatch：非法类型 patch 逐字段忽略，不把当前配置覆盖回默认值', () => {
+    const current = normalizeHarnessConfig({
+      schemaVersion: 2,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          type: 'openai-compat',
+          apiBase: 'https://one.example/v1',
+          apiKey: 'k1',
+          enabled: true,
+          showNamePrefix: false,
+          models: [{ id: 'm1' }]
+        }
+      ],
+      defaultModel: { providerId: 'p1', modelId: 'm1' },
+      systemPrompt: 'keep me',
+      maxTurns: 7,
+      approvalMode: 'ask'
+    })
+    const afterInvalid = applyHarnessConfigPatch(current, {
+      providers: 'x',
+      defaultModel: 'y',
+      memory: 42,
+      maxTurns: 'z',
+      systemPrompt: 123,
+      approvalMode: 'nope'
+    })
+    equals(afterInvalid, current, 'invalid patch must be a no-op')
+    equals(
+      applyHarnessConfigPatch(current, { providers: [] }).providers.map((p) => p.id),
+      ['p1'],
+      'empty providers ignored'
+    )
+    equals(
+      applyHarnessConfigPatch(current, { providers: ['x'] }).providers.map((p) => p.id),
+      ['p1'],
+      'non-object providers ignored'
+    )
+    equals(applyHarnessConfigPatch(current, 'oops'), current, 'non-record patch no-op')
+    equals(applyHarnessConfigPatch(current, null), current, 'null patch no-op')
+    const applied = applyHarnessConfigPatch(current, { systemPrompt: 'new' })
+    equals(applied.systemPrompt, 'new', 'valid field applied')
+    equals(applied.providers.map((p) => p.id), ['p1'], 'other fields kept')
+    equals(applied.defaultModel, current.defaultModel, 'defaultModel kept')
+  })
+
+  await check('mergeHarnessModels：手写 models/ 前缀 id 与上游归一 id 视为同一模型，不重复出行', () => {
+    const existing = [
+      { id: 'models/gemini-2.5-pro', name: '手写 Gemini', contextWindow: 999, source: 'manual' }
+    ]
+    const { models, stats } = mergeHarnessModels(existing, [
+      { id: 'models/gemini-2.5-pro', name: 'Upstream' },
+      { id: 'gemini-2.5-flash' }
+    ])
+    assert(stats.added === 1, `added expected 1, got ${stats.added}`)
+    assert(stats.preserved === 1, `preserved expected 1, got ${stats.preserved}`)
+    equals(models.map((m) => m.id), ['models/gemini-2.5-pro', 'gemini-2.5-flash'], 'no duplicate rows')
+    const pro = models.find((m) => m.id === 'models/gemini-2.5-pro')
+    assert(pro.name === '手写 Gemini' && pro.contextWindow === 999, '手写字段保留')
+  })
+
+  await check('harnessProvidersFingerprint：改名 / 切换前缀开关会改变指纹，相同配置不抖动', () => {
+    const make = (overrides = {}) =>
+      normalizeHarnessConfig({
+        schemaVersion: 2,
+        providers: [
+          {
+            id: 'p1',
+            name: 'P1',
+            type: 'openai-compat',
+            apiBase: 'https://one.example/v1',
+            apiKey: 'k1',
+            enabled: true,
+            showNamePrefix: false,
+            models: [{ id: 'm1' }]
+          }
+        ],
+        defaultModel: { providerId: 'p1', modelId: 'm1' },
+        ...overrides
+      })
+    const base = make()
+    const renamed = make()
+    renamed.providers[0].name = 'Renamed'
+    const prefixed = make()
+    prefixed.providers[0].showNamePrefix = true
+    const baseFp = harnessProvidersFingerprint(base)
+    equals(harnessProvidersFingerprint(base), baseFp, 'stable fingerprint')
+    assert(harnessProvidersFingerprint(renamed) !== baseFp, 'rename must change fingerprint')
+    assert(harnessProvidersFingerprint(prefixed) !== baseFp, 'showNamePrefix must change fingerprint')
+    equals(harnessProvidersFingerprint(make()), baseFp, 'same config → same fingerprint')
   })
 
   /* ------------------------------- 汇总 --------------------------------- */

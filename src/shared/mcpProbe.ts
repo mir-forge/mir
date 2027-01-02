@@ -7,15 +7,18 @@
  * - 渲染层通过 preload 暴露的 `acpTestHarnessEndpoint` / `acpProbeMcpServer` 调用。
  */
 import type { AcpMcpServerConfig } from './acp'
+import type { HarnessProviderType } from './harness'
 
 /* -------------------------------------------------------------------------- */
 /* Harness 接口连通性测试                                                       */
 /* -------------------------------------------------------------------------- */
 
 export interface HarnessEndpointTestPayload {
-  /** 接口根地址，例如 https://api.example.com/v1 */
+  /** 接口根地址，例如 https://api.anthropic.com（由探测侧按协议归一后拼接模型列表端点） */
   baseUrl: string
   apiKey?: string
+  /** 供应商协议类型：决定归一规则与鉴权头（缺省时按 baseUrl 自动检测） */
+  providerType?: HarnessProviderType
   timeoutMs?: number
 }
 

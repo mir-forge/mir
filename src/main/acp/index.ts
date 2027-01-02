@@ -40,7 +40,7 @@ import type {
 } from '../../shared/acp'
 import { shouldClearUnreadOnSessionRemoved, unreadTurnFromEvent } from '../../shared/acpUnread'
 import type { UsageDashboardQuery, UsageDashboardSummary, UsageDimension } from '../../shared/usage'
-import type { HarnessConfigPatch, HarnessConfigSnapshot } from '../../shared/harness'
+import type { HarnessConfigSnapshot } from '../../shared/harness'
 import type { HarnessModelDiscoveryResult } from '../../shared/harnessModels'
 import { discoverHarnessModels } from '../../shared/harnessModels'
 import type {
@@ -335,8 +335,9 @@ export function registerAcpIpc(): void {
     return snapshot
   })
   // 按域 patch 保存（只覆盖 providers / memory 等指定域），消除多页面整份读改写互相覆盖
-  ipcMain.handle('acp:patch-harness-config', (_event, patch: HarnessConfigPatch): HarnessConfigSnapshot => {
-    const snapshot = saveHarnessConfigPatch(patch ?? {})
+  ipcMain.handle('acp:patch-harness-config', (_event, patch: unknown): HarnessConfigSnapshot => {
+    // patch 来自渲染层，类型守卫在 applyHarnessConfigPatch 里：非法字段直接忽略，不写坏文件
+    const snapshot = saveHarnessConfigPatch(patch)
     void refreshHarnessSessionConfig()
     return snapshot
   })

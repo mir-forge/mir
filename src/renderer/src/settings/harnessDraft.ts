@@ -488,18 +488,21 @@ export function mergeFetchedIntoProvider(
   provider: ProviderDraft,
   fetched: DiscoveredHarnessModel[]
 ): MergeFetchedStats {
+  // 归一比较（去 `models/` 前缀）：手写 `models/xxx` 与上游 `xxx` 视为同一个模型，不重复出行
+  const modelRowKey = (raw: string): string => raw.trim().replace(/^models\//, '')
   const existingRows = provider.models.filter((row) => row.id.trim())
   const existingModels = existingRows.map(rowToMergeable)
   const merged = mergeHarnessModels(existingModels, fetched)
-  const rowById = new Map(existingRows.map((row) => [row.id.trim(), row]))
+  const rowById = new Map(existingRows.map((row) => [modelRowKey(row.id), row]))
   const nextRows: ModelRowDraft[] = []
   const seen = new Set<string>()
 
   for (const model of merged.models) {
     const id = model.id.trim()
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    const row = rowById.get(id)
+    const key = modelRowKey(id)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    const row = rowById.get(key)
     if (row) {
       // 只补空缺字段：用户已填（manual 或已有值）的一律保留
       if (!row.name.trim() && model.name) row.name = model.name
@@ -542,7 +545,7 @@ export function mergeFetchedIntoProvider(
 
   // 保留未被上游覆盖的其余手写行（例如空 id 行之外的手写模型）
   for (const row of provider.models) {
-    if (!row.id.trim() || seen.has(row.id.trim())) continue
+    if (!row.id.trim() || seen.has(modelRowKey(row.id))) continue
     nextRows.push(row)
   }
 

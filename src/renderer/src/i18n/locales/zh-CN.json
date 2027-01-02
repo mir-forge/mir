@@ -1703,7 +1703,7 @@
         "typeHintManual": "已手动指定，自动检测不再覆盖（点「检测协议」可恢复自动）",
         "typeManualNotice": "已手动指定 {type}，自动检测不再覆盖（点「检测协议」可恢复自动）",
         "apiBase": "接口地址",
-        "apiBaseHint": "OpenAI 兼容的根地址，通常以 /v1 结尾；失焦后会自动尝试拉取模型列表。",
+        "apiBaseHint": "按协议自动归一：OpenAI 兼容 / Ollama 填根地址（缺 /v1 会自动补）；Anthropic 填域名或反代前缀（尾部 /v1、/v1/messages 会自动去掉）；Google 缺 /v1beta 会自动补。失焦后会自动尝试拉取模型列表。",
         "apiBasePlaceholder": "https://api.deepseek.com/v1",
         "detect": "检测协议",
         "apiKey": "API Key",

@@ -1703,7 +1703,7 @@
         "typeHintManual": "Manually selected; auto-detection will not override (click Detect protocol to resume)",
         "typeManualNotice": "Manually set to {type}; auto-detection will not override (click Detect protocol to resume)",
         "apiBase": "Endpoint URL",
-        "apiBaseHint": "OpenAI-compatible root URL, usually ending with /v1. Blurring the field tries to fetch the model list.",
+        "apiBaseHint": "Normalized per protocol: root URL for OpenAI-compatible / Ollama (missing /v1 is added); Anthropic accepts a domain or proxy prefix (trailing /v1 or /v1/messages is stripped); Google gets /v1beta added when missing. Blurring the field tries to fetch the model list.",
         "apiBasePlaceholder": "https://api.deepseek.com/v1",
         "detect": "Detect protocol",
         "apiKey": "API key",
